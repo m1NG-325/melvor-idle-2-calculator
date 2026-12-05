@@ -200,7 +200,8 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   }
   const canInstall = process.platform === 'win32' && typeof fetch === 'function';
   const directTargets = new Map(catalog.xpActions.filter(action => directQueueSkills.includes(action.skill))
-    .map(action => [action.id, { skill: action.skill, target: 'MelvorBase:' + action.recipe, items: action.outputItems,
+    .map(action => [action.id, { skill: action.skill, target: 'MelvorBase:' + action.recipe,
+      ...(action.kind === 'Agility' && { path: 'MelvorBase:' + action.path }), items: action.outputItems,
       materials: action.costs?.map(([id]) => id), crafting: ['Artisan', 'Cooking', 'Firemaking'].includes(action.kind) }]));
   catalog.queueSkills = directQueueSkills;
   const gameBridge = process.platform === 'win32' &&

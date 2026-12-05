@@ -47,7 +47,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             (type === 'recipes' && !definition.crafting) || (itemGoal && !items?.includes(item))) throw new Error('invalid-queue');
         goal = itemGoal ? { type, value, item } : { type, value };
       }
-      const { skill, target } = definition;
+      const { skill, target, path } = definition;
       let loadout;
       if (step.loadout != null) {
         const slots = toolSlots[skill] ?? [];
@@ -65,7 +65,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           return { slot: slot.id, item };
         });
       }
-      return { key: step.key, skill, target, minutes: step.minutes, ...(goal && { goal }), ...(loadout?.length && { loadout }) };
+      return { key: step.key, skill, target, ...(path && { path }), minutes: step.minutes,
+        ...(goal && { goal }), ...(loadout?.length && { loadout }) };
     });
   }
 
@@ -222,7 +223,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         } finally {
           if (mayOwnAction) {
             if (signal.aborted) setStatus('cancelling', runStep);
-            const result = await bridge.send('stop', { lease }, AbortSignal.timeout(5000), 4500)
+            // On user cancel, keep the in-game action running instead of stopping it.
+            const result = await bridge.send('stop', signal.aborted ? { lease, keep: true } : { lease },
+              AbortSignal.timeout(5000), 4500)
               .catch(() => 'bridge-unavailable');
             if (signal.aborted && result !== 'stopped' && result !== 'action-changed') {
               setStatus('cancel-unconfirmed', runStep);

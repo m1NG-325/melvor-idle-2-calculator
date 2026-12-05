@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 桥接组件编译配置：产物 CalculatorQueueBridge.dll。
+       编译：dotnet build -c Release（需 .NET 10 SDK，GameDir 默认指向本机 Steam 安装，可用 -p:GameDir=... 覆盖）。
+       产物验证：把 bin/Release/net10.0/CalculatorQueueBridge.dll 放到计算器版本目录下（localBridge 路径）即可生效。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>CalculatorQueueBridge</AssemblyName>
+    <RootNamespace>GodotPlugins.Game</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <GameDir Condition="'$(GameDir)' == ''">d:\program files (x86)\steam\steamapps\common\Melvor Idle 2\data_GamesByMalcs.Melvor2_windows_x86_64</GameDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="game-bridge.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="GamesByMalcs.Melvor2">
+      <HintPath>$(GameDir)\GamesByMalcs.Melvor2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GodotSharp">
+      <HintPath>$(GameDir)\GodotSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

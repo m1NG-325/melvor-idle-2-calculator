@@ -33,7 +33,7 @@ function queueTargets(catalog) {
   const targets = new Map();
   for (const action of catalog.xpActions ?? catalog.actions) {
     if (!action.recipe || action.recipe === 'CurrentHerd') continue;
-    const key = action.kind === 'GrainMill' ? action.id : action.skill + ':' + action.recipe;
+    const key = action.kind === 'GrainMill' || action.kind === 'Agility' ? action.id : action.skill + ':' + action.recipe;
     if (!targets.has(key)) targets.set(key, { skill: action.skill, id: action.recipe, action,
       category: action.location ?? action.category, areaLabel: action.area,
       areaNames: action.areaNames, groups: action.requirementGroups,
@@ -53,6 +53,13 @@ function queueTargets(catalog) {
       const area = guide.names[source.area];
       const category = source.area?.split(':').at(-1);
       const recipe = id.split(':').at(-1);
+      if (source.skill === 'Agility') {
+        // Agility keys are path-aware; attach quest info to every path of the course.
+        for (const target of targets.values()) {
+          if (target.skill === 'Agility' && target.id === recipe) target.questOnly ||= source.questOnly;
+        }
+        continue;
+      }
       const key = id.startsWith('Combat:') ? 'Combat:' + category + ':' + recipe : id;
       const existing = targets.get(key);
       if (existing) {
@@ -80,7 +87,7 @@ function queueLabel(target, scope = 'full') {
   const skill = queueSkillLabel(target.skill);
   const area = target.areaLabel && queueArea(target);
   const title = gameName(target.action) ?? t('未知行动');
-  let name = target.skill === 'Agility' ? title.split(' · ')[0] : title;
+  let name = title;
   const embedded = area && [' · ', ' - '].find(separator => name.startsWith(area + separator));
   if (embedded) name = name.slice(area.length + embedded.length);
   const parts = scope === 'full' ? [skill, area, name] : scope === 'all' ? [area, name] : [name];

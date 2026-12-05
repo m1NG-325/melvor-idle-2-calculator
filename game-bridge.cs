@@ -22,10 +22,14 @@ using GamesByMalcs.Melvor2.Conditions;
 using GamesByMalcs.Melvor2.Data.Items;
 using GamesByMalcs.Melvor2.Entities.Bank;
 using GamesByMalcs.Melvor2.Entities.Fishing;
+using GamesByMalcs.Melvor2.Entities.Astrology;
+using GamesByMalcs.Melvor2.Entities.Agility;
 using GamesByMalcs.Melvor2.Entities.Cooking;
 using GamesByMalcs.Melvor2.Entities.Firemaking;
+using GamesByMalcs.Melvor2.Entities.Herblore;
 using GamesByMalcs.Melvor2.Entities.Hunting;
 using GamesByMalcs.Melvor2.Entities.Mining;
+using GamesByMalcs.Melvor2.Entities.Thieving;
 using GamesByMalcs.Melvor2.Entities.Woodcutting;
 using GamesByMalcs.Melvor2.MainMenu;
 using GamesByMalcs.Melvor2.Saves;
@@ -196,6 +200,15 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
                 return state + "@" + elapsed;
             }
             if (outcome is "completed" or "goal-timeout" or "goal-product-unavailable") return "stopped";
+            if (root.TryGetProperty("keep", out var keep) && keep.ValueKind == JsonValueKind.True)
+            {
+                // Release tracking but leave the in-game action running.
+                active = null;
+                ownsAction = null;
+                lease = null;
+                UntrackItem();
+                return "stopped";
+            }
             if (ownsAction?.Invoke() != true) return "action-changed";
             if (!active.TryStop(false)) return "game-error";
             active = null;
@@ -240,8 +253,8 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
         if (itemId is not null && (inventory is null || !inventory.ItemRegistry.TryGetObjectById(itemId, out _)))
             return "invalid-queue";
         if (mode is "item" or "spent" && IsPerformingAction is null) return "game-error";
-        if (mode == "recipes" && component is not (CookingActionComponent or ArtisanActionComponent or FiremakingActionComponent))
-            return "invalid-queue";
+        if (mode == "recipes" && component is not (CookingActionComponent or ArtisanActionComponent or FiremakingActionComponent
+            or HerbloreActionComponent)) return "invalid-queue";
         Func<double>? stock = null;
         if (mode is "owned" or "remaining")
         {
@@ -303,6 +316,18 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
                 cooking.ActiveRecipes.Values, entry => entry.Recipe.Id,
                 entry => CanUse(entry.Recipe, entry.Recipe.Category), cooking.CanCreateRecipe,
                 entry => { cooking.SelectRecipe(entry); cooking.StartCreating(); }, () => cooking.CreatingRecipe),
+            HerbloreActionComponent herblore => StartRecipe(game, herblore, target,
+                herblore.ActiveRecipes.Values, entry => entry.Recipe.Id,
+                entry => CanUse(entry.Recipe, entry.Recipe.Category), herblore.CanCreateRecipe,
+                entry => { herblore.SelectRecipe(entry); herblore.StartCreating(); }, () => herblore.CreatingRecipe),
+            AstrologyActionComponent astrology => StartStudy(game, astrology, target),
+            AgilityActionComponent agility => StartAgility(game, agility, target,
+                root.TryGetProperty("path", out var agilityPath) && agilityPath.ValueKind == JsonValueKind.String
+                    ? agilityPath.GetString() : null),
+            ThievingActionComponent thieving => StartRecipe(game, thieving, target,
+                thieving.ActiveRecipes.Values, entry => entry.Recipe.Id,
+                entry => thieving.CanThieveRecipe(entry), _ => true,
+                entry => thieving.TryStartActiveRecipe(entry), () => thieving.CurrentRecipe),
             ArtisanActionComponent artisan => StartRecipe(game, artisan, target,
                 artisan.ActiveRecipes.Values, entry => entry.Recipe.Id,
                 entry => CanUse(entry.Recipe, entry.Recipe.Category), artisan.CanCreateRecipe,
@@ -504,19 +529,45 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
                 ? Start(game, action, () => { }, () => ReferenceEquals(action.CurrentAnimal, animal))
                 : "action-in-use";
         if (!CanUse(animal.Animal, animal.Animal.Location)) return "locked";
-        if (!action.CanTrackAnimal(animal) && (animal.SelectedTrap is null || action.AutoSwapToNextTrap))
+        if (!ReferenceEquals(action.CurrentAnimal, animal))
         {
-            var trap = animal.CompatibleTraps.LastOrDefault(hasTrap);
-            if (trap is not null) animal.SelectTrap(trap);
-            else if (animal.SelectedTrap is null && animal.Animal.EnableTrapless) animal.EnableTrapless();
+            if (!action.CanTrackAnimal(animal) && (animal.SelectedTrap is null || action.AutoSwapToNextTrap))
+            {
+                var trap = animal.CompatibleTraps.LastOrDefault(hasTrap);
+                if (trap is not null) animal.SelectTrap(trap);
+                else if (animal.SelectedTrap is null && animal.Animal.EnableTrapless) animal.EnableTrapless();
+            }
+            if (!action.CanTrackAnimal(animal)) return "hunting-trap";
         }
-        if (!action.CanTrackAnimal(animal)) return "hunting-trap";
         return Start(game, action, () =>
         {
             action.SelectLocation(animal.Location);
             action.SelectAnimal(animal);
             action.StartTracking();
         }, () => ReferenceEquals(action.CurrentAnimal, animal));
+    }
+
+    private string StartStudy(GamesByMalcs.Melvor2.Game game, AstrologyActionComponent action, string? id)
+    {
+        var constellation = action.ActiveConstellations.Values.FirstOrDefault(entry => entry.Constellation.Id == id);
+        if (constellation is null) return "unsupported";
+        if (!AstrologyActionComponent.AreConstellationRequirementsMet(constellation)) return "locked";
+        return Start(game, action, () => action.StudyConstellation(constellation),
+            () => ReferenceEquals(action.StudiedConstellation, constellation));
+    }
+
+    private string StartAgility(GamesByMalcs.Melvor2.Game game, AgilityActionComponent action, string? id, string? pathId)
+    {
+        var course = action.Courses.Values.FirstOrDefault(entry => entry.Course.Id == id);
+        if (course is null) return "unsupported";
+        if (!CanUse(course.Course)) return "locked";
+        var path = course.ActivePaths.Values.FirstOrDefault(entry => pathId is null || entry.Path.Id == pathId);
+        if (path is null) return "invalid-queue";
+        return Start(game, action, () =>
+        {
+            course.SelectPath(path);
+            action.SelectCourse(course);
+        }, () => ReferenceEquals(action.CurrentPath, path));
     }
 
     private string StartRecipe<T>(GamesByMalcs.Melvor2.Game game, ActionComponent action, string? id,
