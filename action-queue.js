@@ -292,7 +292,7 @@ function queuePlanControl(steps, label = '加入行动列队') {
   return controls;
 }
 
-const queueBusy = () => ['connecting', 'switching', 'running', 'paused', 'reconnecting', 'cancelling', 'restarting',
+const queueBusy = () => ['connecting', 'switching', 'running', 'paused', 'reconnecting', 'cancelling', 'restarting', 'closing', 'offline', 'reopening',
   'character-required', 'character-loading', 'character-mismatch', 'busy'].includes(actionQueue.status.state);
 function queueCanRun(step) {
   const target = actionQueue.targets.get(step.key);
@@ -431,7 +431,7 @@ function updateQueueTotal() {
   syncQueueGoalFields('queue', actionQueue.targets.get(selected), busy);
   const draft = queueStepFromForm(selected);
   byId('queueAppend').disabled = busy || Boolean(selected && !validQueueStep(draft));
-  for (const id of ['queueSelect', 'queueName', 'queueDelete', 'queueRepeat', 'queueClear',
+  for (const id of ['queueSelect', 'queueName', 'queueDelete', 'queueRepeat', 'queueCloseGame', 'queueClear',
     'queueSkill', 'queueCategory', 'queueAction', 'queueQuestActions']) byId(id).disabled = busy;
   byId('queueCreate').disabled = busy || actionQueue.queues.length >= maxSavedQueues;
   for (const control of byId('queueSteps').querySelectorAll('button, input')) {
@@ -509,8 +509,12 @@ function queueStepFromForm(key = selectedQueueTarget(), prefix = 'queue') {
   return step;
 }
 
-function queueRunMessage({ state, step, remaining, current, target, goalType, estimatedRemaining, code, retries }) {
+function queueRunMessage({ state, step, remaining, current, target, goalType, estimatedRemaining, code, retries, reopenAt }) {
   const messages = {
+    closing: '第 {step} 步已开始，正在等待游戏存档后关闭游戏。',
+    offline: '游戏已关闭，第 {step} 步通过离线进度继续。',
+    reopening: '正在重新打开游戏以继续第 {step} 步。',
+    'cancelled-offline': '队列已取消。游戏关闭时第 {step} 步仍在进行，下次打开游戏时该行动会继续。',
     connecting: '正在启动并连接游戏。',
     reconnecting: '第 {step} 步暂未收到游戏回应，正在重连。',
     'resume-available': '上一轮挂机停在第 {step} 步。',
@@ -567,6 +571,9 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
       t('预计还需 {time}', { time: formatXpDuration(estimatedRemaining / 3600000) }) : t('目标剩余时间估算中'));
     else if (remaining === -1) messagesShown.push(t('无时限'));
   }
+  if (state === 'offline' && reopenAt) messagesShown.push(t('约 {time} 后重新打开', {
+    time: formatXpDuration(Math.max(0, reopenAt - Date.now()) / 3600000)
+  }));
   if (current != null && target != null) messagesShown.push(t('目标进度 {current} / {target}', { current, target }));
   return messagesShown.filter(Boolean).join(' · ');
 }
@@ -1107,7 +1114,8 @@ async function startQueue(steps, repeat) {
   const warning = queueForecast(steps, profile, catalog, actionQueue.targets).findIndex(estimate => estimate.blocked);
   if (warning >= 0 && !confirm(t('开工检查预计第 {step} 步会中断。仍要开始吗？', { step: warning + 1 }))) return;
   actionQueue.status = { state: 'switching', skills: actionQueue.status.skills, step: 1, plan: steps };
-  await sendQueueCommand('start', { steps, character: profile.name, characterId: profile.characterId, repeat });
+  await sendQueueCommand('start', { steps, character: profile.name, characterId: profile.characterId, repeat,
+    closeGame: byId('queueCloseGame').checked });
 }
 
 async function sendQueueCommand(command, payload) {

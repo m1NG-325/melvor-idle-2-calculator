@@ -524,14 +524,14 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
               if (length > preferencesLimit) return json(response, { state: 'invalid-queue' }, 413);
               chunks.push(chunk);
             }
-            const { steps, characterId: requestedId, repeat } = JSON.parse(Buffer.concat(chunks).toString());
+            const { steps, characterId: requestedId, repeat, closeGame } = JSON.parse(Buffer.concat(chunks).toString());
             if (typeof requestedId !== 'string' || !/^[a-f0-9]{32}$/i.test(requestedId)) {
               return json(response, { state: 'invalid-queue' }, 400);
             }
             const characterId = requestedId.toLowerCase();
             const selected = queueCharacter(characterId);
             if (!selected) return json(response, { state: 'character-not-found' }, 409);
-            actionRunner.start(steps, selected.name, repeat, characterId, selected.saveHash);
+            actionRunner.start(steps, selected.name, repeat, characterId, selected.saveHash, { closeGame: closeGame === true });
           } else return json(response, { state: 'failed' }, 404);
           return json(response, actionRunner.status(true));
         } catch (error) {

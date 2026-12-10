@@ -276,7 +276,21 @@ function createGameBridge(game, { report = () => {} } = {}) {
       await fs.rm(request, { force: true }).catch(() => {});
     }
   }
-  return { connect, send, restart, connected: () => Boolean(session && session.child.exitCode === null && session.child.signalCode === null) };
+  // Close the game this bridge launched (same graceful close as the window's X button) and wait for it to exit.
+  async function close(signal) {
+    const current = session;
+    if (!current || current.child.exitCode !== null || current.child.signalCode !== null) {
+      session = undefined;
+      return;
+    }
+    await closeInstalledGame(path.join(game, 'Melvor2.exe'), current.executable, signal);
+    if (current.child.exitCode === null && current.child.signalCode === null) {
+      await once(current.child, 'exit', { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+    }
+    if (session === current) session = undefined;
+  }
+  return { connect, send, restart, close,
+    connected: () => Boolean(session && session.child.exitCode === null && session.child.signalCode === null) };
 }
 
 module.exports = { directQueueSkills, createGameBridge, prepareLinkedGame, hasBridgeAssembly };
