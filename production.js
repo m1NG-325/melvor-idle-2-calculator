@@ -483,6 +483,8 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         if (elapsed > budget && !enough(budget, elapsed)) step.restrictions.push({ type: 'time' });
       }
     }
+    productionBankLeft.set(result.steps, result.bank);
+
     const elapsedHours = byQuantity ? result.seconds / 3600 : Math.max(hours, result.seconds / 3600);
     const xp = focusXp(result.steps);
     return { item, quantity, targetQuantity, reservePercent, budgetSeconds: byQuantity ? null : budget,
@@ -505,6 +507,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       const next = shortfall > 1e-9 ? bestSource(state, id, shortfall, new Set(), Infinity, { quantityMix: true }) : state;
       if (!next) { missing.push(id); continue; }
       state = next;
+      productionBankLeft.set(state.steps, state.bank);
       const made = Math.min(state.made.get(id) ?? 0, quantity);
       state.made.set(id, (state.made.get(id) ?? 0) - made);
       state.bank.set(id, Math.max(0, (state.bank.get(id) ?? 0) - (quantity - made)));
@@ -944,38 +947,121 @@ function productionTimedQueueSteps(plan) {
   return shares.map(({ key, minutes }) => ({ key, minutes }));
 }
 
+// The bank stock each plan leaves untouched, keyed by its step list, for productionQueueSteps.
+const productionBankLeft = new WeakMap();
+
 function productionQueueSteps(plan) {
   if (!plan) return [];
   if (plan.targetQuantity == null) return productionTimedQueueSteps(plan);
   const consumedTarget = plan.steps.reduce((total, step) => total + step.used.reduce((used, row) =>
     used + (!row.currency && row.id === plan.item ? row.quantity : 0), 0), 0);
   let remaining = plan.targetQuantity + Math.ceil(consumedTarget);
+  const roundUp = value => Math.ceil(value - Math.abs(value) * Number.EPSILON * 4);
+  const productsAt = plan.steps.map((step, index) => {
+    const needed = new Set(plan.steps.slice(index + 1).flatMap(next => next.used.map(row => row.id)));
+    for (const id of plan.shoppingTargets ?? [plan.item]) needed.add(id);
+    return step.output.filter(row => needed.has(row.id));
+  });
+  const laterUse = (index, id) => plan.steps.slice(index + 1).reduce((total, next) => total +
+    next.used.filter(row => !row.currency && row.id === id).reduce((sum, row) => sum + row.quantity, 0), 0);
+  // The same limits the queue goals get below. The target item's limit is what earlier steps leave of it.
+  const capGoal = (index, id, value, more, targetLeft) => {
+    if (id === plan.item) value = Math.min(value, targetLeft);
+    if (plan.shoppingDemand?.has(id)) value = Math.min(value, Math.ceil(plan.shoppingDemand.get(id) + laterUse(index, id) + more));
+    return value;
+  };
+  const goalItem = (index, products) => products.length === 1 &&
+    queueGoalItems('item', actionQueue.targets.get(plan.steps[index].action?.id)).includes(products[0].id);
+  // How much of the target each step may still make, following the same order as the queue goals below.
+  const targetLeft = [];
+  let left = remaining;
+  for (const [index, products] of productsAt.entries()) {
+    targetLeft[index] = left;
+    const output = products.find(row => row.id === plan.item);
+    if (output) left = Math.max(0, left - (goalItem(index, products) ? Math.min(left, roundUp(output.quantity)) : Math.floor(output.quantity)));
+  }
+  // What later steps use of an item, up to the next step that makes it again: the share this producer covers.
+  const served = (index, id) => {
+    let total = 0;
+    for (let next = index + 1; next < plan.steps.length; next++) {
+      if (productsAt[next].some(row => row.id === id)) break;
+      total += plan.steps[next].used.filter(row => !row.currency && row.id === id).reduce((sum, row) => sum + row.quantity, 0);
+    }
+    return total;
+  };
+  // The plan counts average (fractional) crafts, but the game runs whole ones, so a step can use up to one craft's
+  // inputs more than planned. Walk back from the last step and hand that extra to the nearest earlier step that
+  // makes the input, so a repeated producer only covers the steps it supplies.
+  const pending = new Map();
+  const extra = [];
+  const jointCycles = [];
+  // Bank stock the plan leaves untouched covers extra demand before any producer makes more (each unit once).
+  const spare = new Map(plan.bankLeft ?? productionBankLeft.get(plan.steps) ?? []);
+  // The extra a producer must make for one output: pending demand, less the output it already makes beyond what its
+  // consumers plan to use, less spare bank stock.
+  // Shopping targets keep their reserved quantity; the latest producer of one covers that reservation first.
+  const reserved = new Map(plan.shoppingDemand ?? []);
+  const settle = (index, row) => {
+    let surplus = row.id === plan.item ? 0 : Math.max(0, row.quantity - served(index, row.id));
+    const reserve = Math.min(surplus, reserved.get(row.id) ?? 0);
+    if (reserve > 0) {
+      reserved.set(row.id, reserved.get(row.id) - reserve);
+      surplus -= reserve;
+    }
+    let more = Math.max(0, (pending.get(row.id) ?? 0) - surplus);
+    pending.delete(row.id);
+    const banked = Math.min(more, spare.get(row.id) ?? 0);
+    if (banked > 0) spare.set(row.id, spare.get(row.id) - banked);
+    return more - banked;
+  };
+  const passBack = (step, cycles) => {
+    for (const row of step.used) {
+      if (!row.currency) pending.set(row.id, (pending.get(row.id) ?? 0) + Math.max(0, row.quantity * cycles / step.cycles - row.quantity));
+    }
+  };
+  for (let index = plan.steps.length - 1; index >= 0; index--) {
+    const step = plan.steps[index];
+    if (!(step.cycles > 0)) continue;
+    const outputs = productsAt[index].filter(row => row.quantity > 0);
+    if (outputs.length > 1) {
+      // A step with several needed outputs settles each one's demand here; if it runs a recipe count, it runs enough
+      // crafts for the largest, and passes its own extra inputs back.
+      let cycles = step.cycles;
+      for (const row of outputs) cycles = Math.max(cycles, roundUp(step.cycles * (row.quantity + settle(index, row)) / row.quantity));
+      if (recipeGoalAvailable(actionQueue.targets.get(step.action?.id)) && Number.isInteger(step.cycles)) {
+        jointCycles[index] = cycles;
+        passBack(step, cycles);
+      }
+      continue;
+    }
+    const product = outputs[0];
+    if (!product) continue;
+    const more = settle(index, product);
+    extra[index] = more;
+    const goal = capGoal(index, product.id, roundUp(product.quantity + more), more, targetLeft[index]);
+    passBack(step, roundUp(goal / (product.quantity / step.cycles)));
+  }
   return plan.steps.flatMap((step, index) => {
     const key = step.action?.id;
     const target = actionQueue.targets.get(key);
     const minutes = Math.ceil(step.seconds / 60);
-    const needed = new Set(plan.steps.slice(index + 1).flatMap(next => next.used.map(row => row.id)));
-    for (const id of plan.shoppingTargets ?? [plan.item]) needed.add(id);
-    const products = step.output.filter(row => needed.has(row.id));
-    if (products.length === 1 && queueGoalItems('item', target).includes(products[0].id)) {
+    const products = productsAt[index];
+    if (goalItem(index, products)) {
       const { id, quantity } = products[0];
-      let value = Math.ceil(quantity - Math.abs(quantity) * Number.EPSILON * 4);
+      const value = capGoal(index, id, roundUp(quantity + (extra[index] ?? 0)), extra[index] ?? 0, remaining);
       if (id === plan.item) {
-        value = Math.min(remaining, value);
         remaining -= value;
         if (!value) return [];
-      }
-      if (plan.shoppingDemand?.has(id)) {
-        const laterUse = plan.steps.slice(index + 1).reduce((total, next) => total +
-          next.used.filter(row => !row.currency && row.id === id).reduce((sum, row) => sum + row.quantity, 0), 0);
-        value = Math.min(value, Math.ceil(plan.shoppingDemand.get(id) + laterUse));
       }
       return [{ key, minutes: 0, goal: { type: 'item', item: id, value } }];
     }
     const output = products.find(row => row.id === plan.item);
     if (output) remaining = Math.max(0, remaining - Math.floor(output.quantity));
     if (recipeGoalAvailable(target) && Number.isInteger(step.cycles)) {
-      return [{ key, minutes: 0, goal: { type: 'recipes', value: step.cycles } }];
+      const product = products.length === 1 ? products[0] : null;
+      const more = product?.quantity > 0 ? extra[index] ?? 0 : 0;
+      const cycles = jointCycles[index] ?? (more > 0 ? Math.max(step.cycles, roundUp(step.cycles * (product.quantity + more) / product.quantity)) : step.cycles);
+      return [{ key, minutes: 0, goal: { type: 'recipes', value: cycles } }];
     }
     if (!(minutes > 0) || minutes > maxQueueSteps * maxQueueMinutes) return [{ key, minutes: NaN }];
     return Array.from({ length: Math.ceil(minutes / maxQueueMinutes) }, (_, part) =>
