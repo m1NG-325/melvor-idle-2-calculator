@@ -626,6 +626,13 @@ details[open] > summary.shop-purchase-summary::before { content: '▾'; }
   color: var(--muted);
 }
 .combat-training-materials small { margin-inline-start: .45rem; }
+.combat-training-alternatives { margin-top: .75rem; }
+.combat-training-alternatives > summary { font-weight: 650; cursor: pointer; }
+.combat-training-alternatives > p { margin: .35rem 0; }
+.combat-training-alternative { margin-top: .35rem; padding: .35rem .6rem; background: var(--surface); border-radius: .5rem; }
+.combat-training-alternative > summary { cursor: pointer; overflow-wrap: anywhere; }
+.combat-training-alternative > summary small { margin-inline-start: .35rem; }
+.combat-training-alternative-plan .combat-training-target { display: none; }
 .combat-training-gear { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 4px 14px; }
 .combat-training-gear div { display: flex; justify-content: space-between; gap: .5rem; padding: .25rem .4rem; background: var(--surface); border-radius: 5px; }
 .combat-training-gear dt { color: var(--muted); }
