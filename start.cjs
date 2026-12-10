@@ -182,6 +182,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     'choices.js': ['text/javascript', 'choices.js'],
     'shop.js': ['text/javascript', 'shop.js'],
     'quests.js': ['text/javascript', 'quests.js'],
+    'mastery.js': ['text/javascript', 'mastery.js'],
     'item-lookup.js': ['text/javascript', 'item-lookup.js'],
     'feedback-credits.js': ['text/javascript', 'feedback-credits.js'],
     'desktop-account.js': ['text/javascript', 'desktop-account.js'],

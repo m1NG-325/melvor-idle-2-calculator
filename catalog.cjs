@@ -368,9 +368,13 @@ function makeCatalog(data) {
       const action = {
         id: skill + ':' + recipe.Id, recipe: recipe.Id, name: recipe.DisplayName, area: area?.DisplayName, skill, kind,
         category: localId(recipe.Category), subcategory: localId(recipe.Subcategory), location: localId(recipe.Location),
+        goalCategories: (recipe.GoalCategories ?? []).map(localId),
         requirementGroups: requirementGroups(area, recipe), seconds: recipe.BaseInterval / 1000,
         steps: Math.max(1, recipe.Steps ?? 1), baseXp: recipe.BaseExperience, costs: [], rewards: [], cash: 0
       };
+      // Herblore recipes belong to a potion group and potency, which brewing tasks target.
+      if (recipe.PotionGroup) action.potionGroup = localId(recipe.PotionGroup);
+      if (recipe.Potency) action.potency = localId(recipe.Potency);
       const weighted = (table = []) => {
         const total = table.reduce((sum, row) => sum + row.Weight, 0);
         return table.map(row => [localId(row.Item), (row.MinQuantity + row.MaxQuantity) / 2, row.Weight / total,
@@ -580,6 +584,21 @@ function makeCatalog(data) {
   });
   const registered = (entries = []) => new Set(entries.map(({ Id }) => localId(Id)));
   const points = new Map(objects.MasteryGuildCategory.map(row => [row.Id, row.BasePoints]));
+  // What a task asks for, for the Mastery Tasks planner: its goal type, tier and the recipe, category or item it targets.
+  function masteryTaskTarget(task) {
+    const source = task.Goal ?? task.ConditionGoal ?? task.TriggerGoal;
+    const data = source?.Data ?? {};
+    const target = Object.fromEntries([
+      ['recipe', data.Recipe], ['category', data.Category], ['subcategory', data.Subcategory],
+      ['goalCategory', data.GoalCategory], ['item', data.Item], ['location', data.Location], ['animal', data.Animal],
+      ['statistic', data.Statistic], ['currency', data.Currency], ['pet', data.Pet], ['skill', data.Component?.Entity],
+      ['potionGroup', data.PotionGroup], ['potency', data.Potency]
+    ].filter(([, value]) => typeof value === 'string').map(([key, value]) => [key, localId(value)]));
+    if (Number.isFinite(data.Level)) target.level = data.Level;
+    if (Number.isFinite(data.Value)) target.value = data.Value;
+    if (data.UseOutputQuantity === true) target.outputQuantity = true;
+    return { kind: localId(source?.Type), tier: localId(task.Category), target };
+  }
   function masteryDescription(guild) {
     const taskIds = registered(guild.MasteryGuildTasks);
     const rankIds = registered(guild.MasteryGuildRanks);
@@ -588,7 +607,7 @@ function makeCatalog(data) {
       tasks: objects.MasteryGuildTask.filter(task => taskIds.has(task.Id)).map(task => ({
         id: task.Id, points: points.get(localId(task.Category)) ?? 0,
         goal: task.Goal?.Data.Id, max: task.Goal?.Data.MaxProgress, linked: localId(task.LinkedTask),
-        condition: task.ConditionGoal, trigger: !!task.TriggerGoal
+        condition: task.ConditionGoal, trigger: !!task.TriggerGoal, ...masteryTaskTarget(task)
       })),
       ranks: objects.MasteryGuildRank.filter(rank => rankIds.has(rank.Id))
         .sort((a, b) => a.PointPercentRequired - b.PointPercentRequired)

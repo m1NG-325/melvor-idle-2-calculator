@@ -125,7 +125,8 @@ function renderProfile(keepCount = false, automatic = false) {
     production: renderProduction,
     queue: refreshActionQueue,
     statistics: () => { void renderStatistics(); },
-    quests: () => { if (!byId('questsPage').hidden) renderQuest(); }
+    quests: () => { if (!byId('questsPage').hidden) renderQuest(); },
+    mastery: () => { if (!byId('masteryPage').hidden) renderMastery(); }
   };
   for (const [section, render] of Object.entries(sections)) {
     try {
@@ -855,23 +856,23 @@ async function init() {
   preferences = await get('preferences').catch(() => ({}));
   uiLanguage = requestedLanguage ?? supportedLanguage(preferences.language) ?? uiLanguage;
   experienceSection = preferences.fields?.xpSection === 'combat' ? 'combat' : 'skills';
-  if (!location.hash && ['#combat', '#shop', '#quests', '#experience', '#ranking-page', '#production', '#statistics', '#action-queue', '#item-lookup', '#feedback-credits'].includes(preferences.page)) {
+  if (!location.hash && ['#combat', '#shop', '#quests', '#mastery', '#experience', '#ranking-page', '#production', '#statistics', '#action-queue', '#item-lookup', '#feedback-credits'].includes(preferences.page)) {
     history.replaceState(null, '', preferences.page);
   }
   initTheme();
   function showPage() {
-    const requested = { '#shop': 'shop', '#quests': 'quests', '#experience': 'xp', '#combat': 'combat', '#production': 'production',
+    const requested = { '#shop': 'shop', '#quests': 'quests', '#mastery': 'mastery', '#experience': 'xp', '#combat': 'combat', '#production': 'production',
       '#statistics': 'statistics', '#action-queue': 'queue', '#item-lookup': 'itemLookup',
       '#feedback-credits': 'feedbackCredits' }[location.hash.split('/')[0]] ?? 'rank';
     const page = requested === 'feedbackCredits' && !feedbackCredits ? 'rank' : requested;
     showExperienceSection();
-    for (const key of ['rank', 'xp', 'shop', 'combat', 'quests', 'production', 'statistics', 'queue', 'itemLookup', 'feedbackCredits']) {
+    for (const key of ['rank', 'xp', 'shop', 'combat', 'quests', 'mastery', 'production', 'statistics', 'queue', 'itemLookup', 'feedbackCredits']) {
       byId(key + 'Page').hidden = key !== page;
       const link = byId(key + 'Link');
       if (key === page) {
         link.setAttribute('aria-current', 'page');
         byId('activePage').textContent = t({ rank: '挂机收益', xp: '经验收益', shop: '商店升级', combat: '战斗收益',
-          quests: '任务材料', production: '连锁产线', statistics: '数据统计', queue: '行动列队', itemLookup: '物品检索',
+          quests: '任务材料', mastery: '精通任务', production: '连锁产线', statistics: '数据统计', queue: '行动列队', itemLookup: '物品检索',
           feedbackCredits: '反馈鸣谢' }[page]);
       } else link.removeAttribute('aria-current');
     }
@@ -884,6 +885,7 @@ async function init() {
     }
     if (page === 'rank' && profile && productionView) calculate(true);
     if (page === 'combat') scheduleCombatRecommendation();
+    if (page === 'mastery') renderMastery();
   }
   for (const [id, section] of [['xpSkillsButton', 'skills'], ['xpCombatButton', 'combat']]) {
     byId(id).addEventListener('click', () => {
@@ -991,6 +993,7 @@ async function init() {
     initExperience(catalog);
     initCombat(catalog);
     initQuests(catalog.questGuide);
+    initMastery();
     initItemLookup();
     const shopLoad = get('shop').then(shop => {
       initShop(shop, catalog.items);

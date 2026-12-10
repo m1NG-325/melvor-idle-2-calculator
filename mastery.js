@@ -1,0 +1,617 @@
+'use strict';
+
+// Mastery Tasks: plans open Mastery Guild tasks in the skills the Action Queue can drive, and adds them to the queue.
+// Each task maps to a final action plus a stop condition the game bridge supports (recipes made, items gained,
+// level reached, or a time limit), with any missing materials planned through Production Chains.
+
+const masteryView = { cache: new Map(), selected: new Set() };
+// Estimated stop conditions (counts converted to items or minutes) get a small safety margin.
+const MASTERY_MARGIN = 1.03;
+// Materials are supplied for a few more attempts than the expected count, so bad luck with success, doubling or
+// preservation rolls doesn't run the final step dry before its goal. Unused extras stay in the bank.
+const MASTERY_SUPPLY_MARGIN = 1.05;
+const MASTERY_SUPPLY_EXTRA = 2;
+const MASTERY_CANDIDATE_LIMIT = 16;
+
+const masteryKinds = {
+  WoodcuttingCutTree: 'gather', MiningMineRock: 'gather', FishingFishRecipe: 'gather',
+  FiremakingBurnRecipe: 'make', CookRecipe: 'make', ArtisanCreateRecipe: 'make',
+  ArtisanCreateRecipeGoalCategory: 'make', ArtisanCompleteStep: 'steps',
+  HerbloreBrewPotionCategory: 'make', HerbloreBrewPotionGroup: 'make',
+  ItemStatistic: 'item', ActionGainItem: 'item', Level: 'level', ActionGainItemValue: 'value'
+};
+
+const masteryManualReasons = {
+  WoodcuttingDamageTree: '按概率触发，无法设定停止条件', WoodcuttingInstantCut: '按概率触发，无法设定停止条件',
+  WoodcuttingDealDoubleDamage: '按概率触发，无法设定停止条件', MiningEarlyBreak: '按概率触发，无法设定停止条件',
+  ArtisanPreserveItem: '按概率触发，无法设定停止条件', ArtisanSkipStep: '按概率触发，无法设定停止条件',
+  PreserveCookingItem: '按概率触发，无法设定停止条件', PreserveHerbloreItem: '按概率触发，无法设定停止条件',
+  PetUnlocked: '需要获得宠物',
+  EquipmentItemEquipped: '需要装备物品', ToolbeltItemEquipped: '需要装备工具'
+};
+
+function masterySkills() {
+  const skills = actionQueue.status.skills ?? catalog?.queueSkills ?? [];
+  return Object.keys(catalog?.mastery ?? {}).filter(skill => skills.includes(skill));
+}
+
+function masteryLabel(id, skill) {
+  if (!id) return '';
+  const trimmed = skill && id.startsWith(skill) && id.length > skill.length ? id.slice(skill.length) : id;
+  return trimmed.replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2');
+}
+
+function masteryRecipeAction(skill, recipe) {
+  return catalog.xpActions.find(action => action.skill === skill && action.recipe === recipe);
+}
+
+function masteryActionName(action) {
+  if (!action) return t('未知行动');
+  const name = gameName(action);
+  const area = localizedName(action.areaNames, action.area);
+  return action.skill === 'Fishing' && area && area !== name ? area + ' · ' + name : name;
+}
+
+function masteryRemaining(task, state, character, skill) {
+  const target = task.target ?? {};
+  const progress = state?.progress ?? 0;
+  if (task.kind === 'Level') {
+    const goal = xpGoalProgress(character.levels?.[skill], character.skillXp?.[skill], target.level);
+    return { remaining: goal?.remaining ?? 0, current: character.levels?.[skill] ?? 0, max: target.level, xp: true };
+  }
+  const max = task.goal ? task.max : target.value;
+  return { remaining: Math.max(0, Math.ceil((max ?? 0) - progress)), current: progress, max };
+}
+
+function masteryDescription(task, skill) {
+  const target = task.target ?? {};
+  const max = task.goal ? task.max : target.value;
+  const count = fullNumber(max ?? 0);
+  const recipe = target.recipe && masteryActionName(masteryRecipeAction(skill, target.recipe));
+  const group = masteryLabel(target.goalCategory ?? target.subcategory ?? target.category, skill);
+  const item = target.item && queueItemName(target.item);
+  switch (task.kind) {
+    case 'WoodcuttingCutTree': return t('砍伐 {name} {count} 次', { name: recipe, count });
+    case 'MiningMineRock': return t('开采 {name} {count} 次', { name: recipe, count });
+    case 'FishingFishRecipe': return t('在 {name} 钓鱼 {count} 次', { name: recipe, count });
+    case 'FiremakingBurnRecipe': return t('燃烧 {name} {count} 次', { name: recipe, count });
+    case 'CookRecipe':
+      if (target.outputQuantity) return t('烹饪 {count} 个 {name}', { name: recipe || group, count });
+      return recipe ? t('烹饪 {name} {count} 次', { name: recipe, count }) : t('烹饪 {group} {count} 次', { group, count });
+    case 'ArtisanCreateRecipe':
+    case 'ArtisanCreateRecipeGoalCategory':
+      return t(target.outputQuantity ? '制作 {count} 件{group}' : '制作{group} {count} 次', { group: group || skillName(skill, catalog.xpSkills), count });
+    case 'HerbloreBrewPotionCategory':
+    case 'HerbloreBrewPotionGroup':
+      return t('酿造 {count} 瓶{group}（{potency}）', { count, potency: masteryLabel(target.potency),
+        group: masteryLabel(target.potionGroup ?? target.category) });
+    case 'ArtisanCompleteStep': return t('在{group}中完成 {count} 个制作步骤', { group: group || skillName(skill, catalog.xpSkills), count });
+    case 'ItemStatistic':
+    case 'ActionGainItem': return t('获得 {count} 个 {item}', { item, count });
+    case 'Level': return t('达到 {level} 级', { level: fullNumber(target.level) });
+    case 'ActionGainItemValue': return t('获得价值 {count} GP 的物品', { count });
+    case 'HuntingTrapAnimal': return t('捕获 {animal} {count} 次', { animal: masteryLabel(target.animal), count });
+    case 'HuntingTrapAnimalLocation': return t('在 {location} 捕获 {count} 次', { location: masteryLabel(target.location), count });
+    default: return [masteryLabel(task.kind), target.item && item, max && count].filter(Boolean).join(' · ');
+  }
+}
+
+// Actions that progress a task.
+function masteryCandidates(task, skill) {
+  const target = task.target ?? {};
+  const actions = catalog.xpActions.filter(action => action.skill === skill && action.recipe);
+  switch (task.kind) {
+    case 'WoodcuttingCutTree': case 'MiningMineRock': case 'FishingFishRecipe': case 'FiremakingBurnRecipe':
+      return actions.filter(action => action.recipe === target.recipe);
+    case 'CookRecipe':
+      return actions.filter(action => target.recipe ? action.recipe === target.recipe : action.subcategory === target.subcategory);
+    case 'ArtisanCreateRecipe': case 'ArtisanCompleteStep':
+      return actions.filter(action => (!target.recipe || action.recipe === target.recipe) &&
+        (!target.category || action.category === target.category) &&
+        (!target.subcategory || action.subcategory === target.subcategory));
+    case 'ArtisanCreateRecipeGoalCategory':
+      return actions.filter(action => action.goalCategories?.includes(target.goalCategory));
+    // Brewing tasks count potions of one potency, from a potion group or a whole category.
+    case 'HerbloreBrewPotionCategory': case 'HerbloreBrewPotionGroup':
+      return target.potency && (target.potionGroup || target.category) ? actions.filter(action => action.potency === target.potency &&
+        (target.potionGroup ? action.potionGroup === target.potionGroup : action.category === target.category)) : [];
+    case 'ItemStatistic': case 'ActionGainItem':
+      return actions.filter(action => action.outputItems?.includes(target.item));
+    case 'Level': case 'ActionGainItemValue':
+      return actions;
+    default:
+      return [];
+  }
+}
+
+function masteryActor(character) {
+  const xpBonuses = typeof xpView !== 'undefined' && xpView?.character ? experienceBonuses() : character.xpBonuses;
+  return { ...character, keep: [], xpBonuses, stock: { ...character.stock }, currencies: { ...character.currencies } };
+}
+
+function masterySplitMinutes(key, seconds, margin = MASTERY_MARGIN) {
+  const minutes = Math.max(1, Math.ceil(seconds * margin / 60));
+  if (!Number.isFinite(minutes) || minutes > maxQueueSteps * maxQueueMinutes) return null;
+  return Array.from({ length: Math.ceil(minutes / maxQueueMinutes) }, (_, part) =>
+    ({ key, minutes: Math.min(maxQueueMinutes, minutes - part * maxQueueMinutes) }));
+}
+
+// The final queue step(s) for a task on one action, or null when the task can't be expressed. Estimated stops carry
+// a safety margin; pass margin 1 when only the exact materials are available, so the stop matches what they make.
+function masteryFinalSteps(task, skill, action, model, remaining, margin = MASTERY_MARGIN) {
+  const key = action.id;
+  const target = actionQueue.targets.get(key);
+  const items = queueGoalItems('item', target);
+  const kind = masteryKinds[task.kind];
+  const drop = id => model.drops.filter(row => row.id === id).reduce((sum, row) => sum + row.quantity, 0);
+  const success = model.successfulCycles?.(1) > 0 ? model.successfulCycles(1) : 1;
+  const mainDrop = () => model.drops.filter(row => items.includes(row.id) && row.quantity > 0 &&
+    !['special', 'junk', 'hit', 'event'].includes(row.source)).sort((a, b) => b.quantity - a.quantity)[0];
+  // Estimated count: stop on the main product's expected total, or else after the expected time.
+  const estimated = attempts => {
+    const main = mainDrop();
+    if (main) return [{ key, minutes: 0, goal: { type: 'item', item: main.id, value: Math.ceil(attempts * main.quantity * margin) } }];
+    return masterySplitMinutes(key, model.durationForCycles(attempts), margin);
+  };
+  if (kind === 'gather') {
+    // Mining tasks count broken rocks, but each cycle is one hit.
+    const attempts = task.kind === 'MiningMineRock' ?
+      (model.mining?.breakRate > 0 ? Math.ceil(remaining / model.mining.breakRate) : NaN) : remaining;
+    if (!Number.isFinite(attempts)) return null;
+    return { attempts, steps: estimated(attempts) };
+  }
+  if (kind === 'make' || kind === 'steps') {
+    const outputItem = action.rewards?.[0]?.[0];
+    if (kind === 'make' && (task.target?.outputQuantity || task.kind.startsWith('HerbloreBrewPotion'))) {
+      const perAttempt = drop(outputItem);
+      if (!(perAttempt > 0)) return null;
+      const attempts = Math.ceil(remaining / perAttempt);
+      return { attempts, steps: items.includes(outputItem) ?
+        [{ key, minutes: 0, goal: { type: 'item', item: outputItem, value: remaining } }] : estimated(attempts) };
+    }
+    // Use the step count after modifiers such as FlatSteps.
+    const steps = model.craftingSteps?.steps ?? action.steps ?? 1;
+    const recipes = kind === 'steps' ? Math.ceil(remaining / Math.max(1, steps)) : remaining;
+    const attempts = Math.ceil(recipes / success);
+    return { attempts, steps: recipeGoalAvailable(target) ?
+      [{ key, minutes: 0, goal: { type: 'recipes', value: recipes } }] : estimated(attempts) };
+  }
+  if (kind === 'item') {
+    const perAttempt = drop(task.target.item);
+    if (!(perAttempt > 0)) return null;
+    const attempts = Math.ceil(remaining / perAttempt);
+    return { attempts, steps: items.includes(task.target.item) ?
+      [{ key, minutes: 0, goal: { type: 'item', item: task.target.item, value: remaining } }] :
+      masterySplitMinutes(key, model.durationForCycles(attempts), margin) };
+  }
+  if (kind === 'level') {
+    const plan = model.planXp?.(remaining);
+    if (!Number.isSafeInteger(plan?.attempts) || !(plan.attempts > 0)) return null;
+    return { attempts: plan.attempts, steps: [{ key, minutes: 0, goal: { type: 'level', value: task.target.level } }] };
+  }
+  if (kind === 'value') {
+    const value = model.drops.reduce((sum, row) => sum + row.quantity * (catalog.items[row.id]?.price ?? 0), 0);
+    if (!(value > 0)) return null;
+    const attempts = Math.ceil(remaining / value);
+    return { attempts, steps: estimated(attempts) };
+  }
+  return null;
+}
+
+// Plan one task from the given character state. Returns the best plan, or the reason it can't be automated.
+function planMasteryTask(task, skill, state, character, models = new Map()) {
+  const amount = masteryRemaining(task, state, character, skill);
+  // Tasks with no countable amount (a pet, an equipped item, an unlock) are only done when the save says so.
+  const measurable = task.kind === 'Level' || amount.max > 0;
+  if (state?.complete || (measurable && !(amount.remaining > 0))) return { status: 'complete', amount };
+  if (!masteryKinds[task.kind]) {
+    return { status: 'manual', amount, reason: t(masteryManualReasons[task.kind] ?? '队列无法执行这类任务') };
+  }
+  const skills = actionQueue.status.skills ?? catalog.queueSkills;
+  const modelFor = action => {
+    if (!models.has(action.id)) models.set(action.id, productionCycle(action, character, catalog) ?? null);
+    return models.get(action.id);
+  };
+  let locked;
+  const options = [];
+  for (const action of masteryCandidates(task, skill)) {
+    const target = actionQueue.targets.get(action.id);
+    if (!target || !skills?.includes(target.skill)) continue;
+    const access = queueAccess(target, character);
+    if (access.state !== 'unlocked') {
+      locked ??= access.description;
+      continue;
+    }
+    const model = modelFor(action);
+    if (!model || !(model.seconds > 0)) continue;
+    const final = masteryFinalSteps(task, skill, action, model, amount.remaining);
+    if (!final?.steps?.length) continue;
+    options.push({ action, model, ...final, seconds: model.durationForCycles(final.attempts) });
+  }
+  if (!options.length) {
+    return { status: locked ? 'locked' : 'manual', amount, reason: locked ?? t('没有可执行此任务的行动') };
+  }
+  options.sort((a, b) => a.seconds - b.seconds);
+  let best;
+  let shortage;
+  // Compare actions from the fastest final step down, until the best plan so far can't be beaten.
+  let tried = 0;
+  for (const option of options) {
+    if (tried >= MASTERY_CANDIDATE_LIMIT) break;
+    // Options are sorted by the final action's own time, which no plan can beat, so later ones can't be faster.
+    if (best && option.seconds >= best.seconds) break;
+    const { model, attempts } = option;
+    const costsFor = count => model.inputs.map(input => ({ ...input, required: Math.ceil(model.inputRequired(input.qty, count) - 1e-9) }));
+    const costs = costsFor(attempts);
+    // Skip quickly when an input is short in the bank and nothing can make it.
+    const unobtainable = costs.filter(cost => !cost.currency && (character.stock?.[cost.id] ?? 0) < cost.required &&
+      !productionView.index.producers.get(cost.id)?.length);
+    if (unobtainable.length) {
+      // Show how many the task needs and how many are banked, since the bank often holds plenty but not enough.
+      const count = value => Math.ceil(value).toLocaleString(uiLocale());
+      if (!shortage || option.seconds < shortage.seconds) shortage = { ...option, missing: unobtainable.map(cost =>
+        t('{item}（需要 {need}，库存 {have}）', { item: queueItemName(cost.id), need: count(cost.required),
+          have: count(character.stock?.[cost.id] ?? 0) })) };
+      continue;
+    }
+    tried++;
+    const money = costs.filter(cost => cost.currency && (character.currencies?.[cost.id] ?? 0) < cost.required);
+    const supply = list => {
+      const shopping = new Map(list.filter(cost => !cost.currency).map(cost => [cost.id, cost.required]));
+      const materials = shopping.size ? planProduction(catalog, character, productionView.index, null, 0, true, productionCycle,
+        { shopping, allowPurchases: false }) : { steps: [], missing: [], bankUsed: new Map() };
+      return { shopping, materials };
+    };
+    // Plan the materials with a safety margin; fall back to the exact amount when the margin can't be supplied.
+    let { shopping, materials } = supply(costsFor(Math.ceil(attempts * MASTERY_SUPPLY_MARGIN) + MASTERY_SUPPLY_EXTRA));
+    let finalSteps = option.steps;
+    if (materials.missing.length) {
+      // Without the margin, stop at the task's own expected output rather than the margin-inflated estimate, and
+      // supply what reaching that stop takes: rounding it up to a whole item can need a little more than the task.
+      finalSteps = masteryFinalSteps(task, skill, option.action, model, amount.remaining, 1)?.steps ?? option.steps;
+      const stop = finalSteps.at(-1)?.goal;
+      const perAttempt = stop?.type === 'item' ?
+        model.drops.filter(row => row.id === stop.item).reduce((sum, row) => sum + row.quantity, 0) : 0;
+      const needed = perAttempt > 0 ? Math.max(attempts, Math.ceil(stop.value / perAttempt - 1e-9)) : attempts;
+      ({ shopping, materials } = supply(costsFor(needed)));
+    }
+    const missing = [...materials.missing.map(queueItemName), ...money.map(cost => shopCurrencyName(cost.id))];
+    const seconds = option.seconds + materials.steps.reduce((sum, step) => sum + (step.seconds ?? 0), 0);
+    if (missing.length) {
+      if (!shortage || seconds < shortage.seconds) shortage = { ...option, seconds, missing };
+      continue;
+    }
+    const steps = [...(materials.steps.length ? productionQueueSteps(materials) : []), ...finalSteps];
+    if (!steps.length || !steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill))) continue;
+    if (!best || seconds < best.seconds) best = { ...option, seconds, steps, materials, shopping };
+  }
+  if (best) return { status: 'ready', amount, ...best };
+  if (shortage) return { status: 'materials', amount, ...shortage, reason: t('缺少材料：{items}', { items: shortage.missing.join(' · ') }) };
+  return { status: 'manual', amount, reason: t('没有可执行此任务的行动') };
+}
+
+// Remove what a ready plan takes from the bank, so the next task in a batch plans from what's left.
+function spendMasteryPlan(character, plan) {
+  const take = (id, quantity) => { character.stock[id] = Math.max(0, (character.stock[id] ?? 0) - quantity); };
+  for (const [id, quantity] of plan.materials?.bankUsed ?? []) take(id, quantity);
+  for (const [id, quantity] of plan.shopping ?? []) take(id, quantity);
+}
+
+function masteryRows(skill) {
+  const key = skill + '|' + uiLanguage;
+  const cached = masteryView.cache.get(key);
+  // Bank, level and bonus edits change the profile in place, so compare those too.
+  const inputs = JSON.stringify([profile.stock, profile.levels, profile.bonuses, profile.keep]);
+  if (cached?.profile === profile && cached.inputs === inputs) return cached.rows;
+  const character = masteryActor(profile);
+  const models = new Map();
+  const progress = profile.masteryTasks?.[skill] ?? {};
+  const rows = (catalog.mastery[skill]?.tasks ?? []).map(task => {
+    const plan = planMasteryTask(task, skill, progress[task.id], character, models);
+    return { task, plan, text: masteryDescription(task, skill) };
+  });
+  masteryView.cache.set(key, { profile, inputs, rows });
+  return rows;
+}
+
+function initMastery() {
+  // Skill options are filled once a save is read, after saved preferences were applied.
+  const saved = preferences.fields?.masterySkill;
+  if (typeof saved === 'string') byId('masterySkill').dataset.saved = saved;
+  for (const id of ['masterySkill', 'masterySort', 'masteryShowManual']) byId(id).addEventListener('input', () => {
+    masteryView.selected.clear();
+    renderMastery();
+    queuePreferences();
+  });
+  byId('masterySelectReady').addEventListener('click', () => {
+    for (const row of masteryVisibleRows()) if (row.plan.status === 'ready') masteryView.selected.add(row.task.id);
+    renderMastery();
+  });
+  byId('masteryClearSelection').addEventListener('click', () => {
+    masteryView.selected.clear();
+    renderMastery();
+  });
+  byId('masteryAddSelected').addEventListener('click', addSelectedMasteryTasks);
+  byId('masterySelectRank').addEventListener('click', selectMasteryForRank);
+}
+
+function renderMasteryRanks(skill, ready) {
+  const info = masteryRankInfo(skill);
+  const select = byId('masteryRankTarget');
+  const current = select.value;
+  const name = rank => masteryLabel(rank.id);
+  const options = info.ranks.filter(rank => rank.points > info.earned).map(rank => new Option(
+    t('{rank}（需 {points} 点，还差 {need} 点）', { rank: name(rank), points: fullNumber(rank.points), need: fullNumber(rank.points - info.earned) }),
+    rank.id));
+  select.replaceChildren(...options);
+  if (options.some(option => option.value === current)) select.value = current;
+  byId('masteryRankControls').hidden = !options.length || !ready;
+  return info.next ? t('当前等级：{rank} · 下一等级 {next} 需 {points} 点', {
+    rank: name(info.current), next: name(info.next), points: fullNumber(info.next.points) }) :
+    t('当前等级：{rank}（已满级）', { rank: name(info.current) });
+}
+
+function masteryVisibleRows() {
+  const skill = byId('masterySkill').value;
+  if (!skill || !profile?.characterId) return [];
+  const showManual = byId('masteryShowManual').checked;
+  const sort = byId('masterySort').value;
+  const rows = masteryRows(skill).filter(row => row.plan.status !== 'complete' &&
+    (showManual || ['ready', 'materials'].includes(row.plan.status)));
+  const order = { ready: 0, materials: 1, locked: 2, manual: 3 };
+  const hours = row => row.plan.seconds > 0 ? row.plan.seconds / 3600 : Infinity;
+  const done = row => row.plan.amount.max > 0 ? row.plan.amount.current / row.plan.amount.max : 0;
+  const score = {
+    rate: row => -(row.task.points / hours(row)),
+    time: row => hours(row),
+    progress: row => -done(row)
+  }[sort] ?? (row => hours(row));
+  return rows.sort((a, b) => order[a.plan.status] - order[b.plan.status] || score(a) - score(b) || a.task.points - b.task.points);
+}
+
+// Plan a batch of tasks in order from one shrinking bank, so later tasks don't count on materials earlier ones use.
+function planMasteryBatch(skill, chosen) {
+  const character = masteryActor(profile);
+  const progress = profile.masteryTasks?.[skill] ?? {};
+  const models = new Map();
+  const steps = [];
+  const skipped = [];
+  const covered = [];
+  let seconds = 0;
+  // Tasks with the same goal (e.g. cook 250 and cook 2,000 Shrimp) count the same work, so an earlier task's
+  // amount already counts toward a later one.
+  const queued = new Map();
+  for (const row of chosen) {
+    const { task } = row;
+    const shared = task.kind + '|' + JSON.stringify(task.target);
+    let state = progress[task.id];
+    if (task.kind !== 'Level' && queued.has(shared)) state = { ...state, progress: (state?.progress ?? 0) + queued.get(shared) };
+    const plan = planMasteryTask(task, skill, state, character, models);
+    if (plan.status === 'complete') {
+      covered.push(row);
+      continue;
+    }
+    if (plan.status !== 'ready') {
+      skipped.push(row);
+      continue;
+    }
+    steps.push(...plan.steps);
+    seconds += plan.seconds;
+    covered.push(row);
+    spendMasteryPlan(character, plan);
+    queued.set(shared, (queued.get(shared) ?? 0) + plan.amount.remaining);
+  }
+  return { steps, skipped, covered, seconds, points: covered.reduce((sum, row) => sum + row.task.points, 0) };
+}
+
+// Mastery Guild rank thresholds: a rank needs ceil(total task points × its percent), as in the game.
+function masteryRankInfo(skill) {
+  const data = catalog.mastery[skill];
+  const total = data.tasks.reduce((sum, task) => sum + task.points, 0);
+  // Points come from the tasks the game itself marks complete.
+  const progress = profile.masteryTasks?.[skill] ?? {};
+  const earned = data.tasks.filter(task => progress[task.id]?.complete).reduce((sum, task) => sum + task.points, 0);
+  const ranks = [...(data.ranks ?? [])].sort((a, b) => a.percent - b.percent)
+    .map(rank => ({ id: rank.id, points: Math.ceil(total * rank.percent) }));
+  const current = ranks.filter(rank => earned >= rank.points).at(-1);
+  return { total, earned, ranks, current, next: ranks.find(rank => earned < rank.points) };
+}
+
+// Pick the ready tasks that reach the point target in the least total time. Tasks with the same goal are nested
+// (finishing "cook 2,000" also finishes "cook 250"), so each goal is a ladder that is climbed from the bottom.
+function chooseMasteryForRank(skill, need) {
+  const ready = masteryRows(skill).filter(row => row.plan.status === 'ready' && row.plan.seconds > 0);
+  const order = masteryVisibleRows();
+  const excluded = new Set();
+  let result;
+  for (let pass = 0; pass < 10; pass++) {
+    const ladders = new Map();
+    for (const row of ready) {
+      if (excluded.has(row.task.id)) continue;
+      const key = row.task.kind === 'Level' ? 'Level' : row.task.kind + '|' + JSON.stringify(row.task.target);
+      if (!ladders.has(key)) ladders.set(key, []);
+      ladders.get(key).push(row);
+    }
+    const lists = [...ladders.values()];
+    for (const list of lists) list.sort((a, b) => a.plan.amount.remaining - b.plan.amount.remaining || a.plan.seconds - b.plan.seconds);
+    const cost = (list, depth) => depth ? list[depth - 1].plan.seconds : 0;
+    const gain = (list, from, to) => list.slice(from, to).reduce((sum, row) => sum + row.task.points, 0);
+    const total = depths => lists.reduce((sum, list, i) => sum + cost(list, depths[i]), 0);
+    const score = depths => lists.reduce((sum, list, i) => sum + gain(list, 0, depths[i]), 0);
+    // Greedy by points per extra hour; at every step also note the cheapest single move that would finish.
+    let depths = lists.map(() => 0);
+    let points = 0;
+    const finishes = [];
+    while (points < need) {
+      let best;
+      let finish;
+      lists.forEach((list, i) => {
+        for (let to = depths[i] + 1; to <= list.length; to++) {
+          const extra = Math.max(1, cost(list, to) - cost(list, depths[i]));
+          const added = gain(list, depths[i], to);
+          if (!best || added / extra > best.ratio) best = { i, to, ratio: added / extra };
+          if (points + added >= need && (!finish || extra < finish.extra)) finish = { i, to, extra };
+        }
+      });
+      if (finish) finishes.push(depths.map((depth, i) => i === finish.i ? finish.to : depth));
+      if (!best) break;
+      depths = depths.map((depth, i) => i === best.i ? best.to : depth);
+      points = score(depths);
+    }
+    if (points >= need) finishes.push(depths);
+    let chosen = finishes.length ? finishes.reduce((a, b) => total(b) < total(a) ? b : a) : depths;
+    // Drop the most expensive top rung while the target is still met.
+    for (let trimmed = true; trimmed && finishes.length;) {
+      trimmed = false;
+      let drop;
+      chosen.forEach((depth, i) => {
+        if (!depth) return;
+        const lower = chosen.map((value, j) => j === i ? value - 1 : value);
+        const saving = total(chosen) - total(lower);
+        if (score(lower) >= need && (!drop || saving > drop.saving)) drop = { lower, saving };
+      });
+      if (drop) {
+        chosen = drop.lower;
+        trimmed = true;
+      }
+    }
+    const ids = new Set(lists.flatMap((list, i) => list.slice(0, chosen[i]).map(row => row.task.id)));
+    // Check the pick as a real batch (shared bank, shared counters); leave out tasks that run short and retry.
+    const batch = planMasteryBatch(skill, order.filter(row => ids.has(row.task.id)));
+    result = { ids, ...batch, reached: batch.points >= need };
+    if (!batch.skipped.length) break;
+    for (const row of batch.skipped) excluded.add(row.task.id);
+  }
+  if (result) result.ids = new Set(result.covered.map(row => row.task.id));
+  return result;
+}
+
+function selectMasteryForRank() {
+  const skill = byId('masterySkill').value;
+  const notice = byId('masteryQueueNote');
+  const info = masteryRankInfo(skill);
+  const rank = info.ranks.find(row => row.id === byId('masteryRankTarget').value);
+  if (!rank) return;
+  const need = rank.points - info.earned;
+  const pick = chooseMasteryForRank(skill, need);
+  masteryView.selected = new Set(pick?.ids ?? []);
+  notice.textContent = !pick?.ids.size ? t('所选任务都无法加入队列。') : pick.reached ?
+    t('已选择 {count} 项任务，共 {points} 点，约需 {time}。点击“将所选任务加入行动列队”加入队列。', {
+      count: fullNumber(pick.ids.size), points: fullNumber(pick.points), time: formatXpDuration(pick.seconds / 3600) }) :
+    t('可加入队列的任务最多只能获得 {points} 点，距离该等级还差 {need} 点。已选择全部可加入的任务。', {
+      points: fullNumber(pick.points), need: fullNumber(need - pick.points) });
+  notice.hidden = false;
+  renderMastery();
+}
+
+function addSelectedMasteryTasks() {
+  const skill = byId('masterySkill').value;
+  const notice = byId('masteryQueueNote');
+  const chosen = masteryVisibleRows().filter(row => masteryView.selected.has(row.task.id));
+  const { steps, skipped: skippedRows } = planMasteryBatch(skill, chosen);
+  const skipped = skippedRows.map(row => row.text);
+  const replace = byId('masteryReplaceQueue').checked && !queueBusy();
+  const previous = replace ? actionQueue.steps.splice(0) : [];
+  if (!steps.length) {
+    actionQueue.steps.push(...previous);
+    notice.textContent = t('所选任务都无法加入队列。');
+  } else if (!appendQueuePlan(steps)) {
+    actionQueue.steps.push(...previous);
+    notice.textContent = t(queueBusy() ? '挂机中，队列已锁定。' : '队列最多可添加 200 步。');
+    notice.hidden = false;
+    return;
+  } else {
+    notice.textContent = skipped.length ? t('已跳过材料不足的任务：{tasks}', { tasks: skipped.join(' · ') }) : '';
+    masteryView.selected.clear();
+  }
+  notice.hidden = !notice.textContent;
+}
+
+function renderMasterySkills() {
+  const select = byId('masterySkill');
+  const current = select.value || select.dataset.saved || '';
+  const skills = masterySkills();
+  const options = skills.map(skill => {
+    const tasks = catalog.mastery[skill].tasks;
+    const progress = profile?.masteryTasks?.[skill];
+    const open = progress ? tasks.filter(task => !progress[task.id]?.complete).length : null;
+    const name = skillName(skill, catalog.xpSkills);
+    return new Option(open == null ? name : t('{skill}（{count} 项未完成）', { skill: name, count: fullNumber(open) }), skill);
+  });
+  options.sort((a, b) => a.textContent.localeCompare(b.textContent, uiLocale()));
+  select.replaceChildren(...options);
+  select.value = skills.includes(current) ? current : skills[0] ?? '';
+}
+
+function renderMastery() {
+  if (!catalog?.mastery || byId('masteryPage').hidden) return;
+  renderMasterySkills();
+  const status = byId('masteryStatus');
+  const table = byId('masteryTable');
+  const body = byId('masteryRows');
+  const summary = byId('masterySummary');
+  const skill = byId('masterySkill').value;
+  status.textContent = !profile?.characterId ? t('读取角色存档后可规划精通任务。') :
+    !profile.masteryTasks ? t('请重新启动计算器以读取任务进度。') : !skill ? t('当前没有可由队列执行的技能。') : '';
+  status.hidden = !status.textContent;
+  if (status.textContent) {
+    table.hidden = summary.hidden = true;
+    byId('masteryActions').hidden = byId('masteryRankControls').hidden = true;
+    return;
+  }
+  const all = masteryRows(skill);
+  const open = all.filter(row => row.plan.status !== 'complete');
+  const ready = open.filter(row => row.plan.status === 'ready');
+  const manual = open.filter(row => ['manual', 'locked'].includes(row.plan.status));
+  const tasks = catalog.mastery[skill].tasks;
+  const earned = masteryRankInfo(skill).earned;
+  const total = tasks.reduce((sum, task) => sum + task.points, 0);
+  summary.hidden = false;
+  summary.textContent = t('已获 {earned} / {total} 点 · 未完成 {open} 项 · 可加入队列 {ready} 项 · 需手动或未解锁 {manual} 项', {
+    earned: fullNumber(earned), total: fullNumber(total), open: fullNumber(open.length),
+    ready: fullNumber(ready.length), manual: fullNumber(manual.length)
+  }) + ' · ' + renderMasteryRanks(skill, ready.length);
+  const rows = masteryVisibleRows();
+  for (const id of [...masteryView.selected]) if (!rows.some(row => row.task.id === id && row.plan.status === 'ready')) masteryView.selected.delete(id);
+  table.hidden = !rows.length;
+  byId('masteryActions').hidden = !ready.length;
+  const addSelected = byId('masteryAddSelected');
+  addSelected.disabled = !masteryView.selected.size || queueBusy();
+  addSelected.textContent = t('将所选任务加入行动列队（{count}）', { count: fullNumber(masteryView.selected.size) });
+  body.replaceChildren(...rows.map(row => {
+    const { task, plan } = row;
+    const tr = create('tr', undefined, 'mastery-' + plan.status);
+    const pick = create('td');
+    if (plan.status === 'ready') {
+      const box = create('input');
+      box.type = 'checkbox';
+      box.checked = masteryView.selected.has(task.id);
+      box.setAttribute('aria-label', t('选择 {task}', { task: row.text }));
+      box.addEventListener('change', () => {
+        if (box.checked) masteryView.selected.add(task.id);
+        else masteryView.selected.delete(task.id);
+        addSelected.disabled = !masteryView.selected.size || queueBusy();
+        addSelected.textContent = t('将所选任务加入行动列队（{count}）', { count: fullNumber(masteryView.selected.size) });
+      });
+      pick.append(box);
+    }
+    const name = create('td');
+    name.append(create('strong', row.text), create('small', masteryLabel(task.tier), 'muted'));
+    const amount = plan.amount;
+    const progressText = amount.xp ? t('当前 {level} 级', { level: fullNumber(amount.current) }) :
+      amount.max ? fullNumber(Math.min(amount.current, amount.max)) + ' / ' + fullNumber(amount.max) : '—';
+    const detail = create('td');
+    if (plan.action) {
+      detail.append(create('span', masteryActionName(plan.action)));
+      const prep = plan.materials?.steps?.length ?? 0;
+      const parts = [formatXpDuration(plan.seconds / 3600), prep && t('含备料 {count} 步', { count: fullNumber(prep) })].filter(Boolean);
+      detail.append(create('small', parts.join(' · '), 'muted'));
+    }
+    if (plan.reason) detail.append(create('small', plan.reason, 'production-restriction'));
+    if (plan.status === 'ready') detail.append(queuePlanControl(plan.steps));
+    const rate = plan.seconds > 0 ? task.points / (plan.seconds / 3600) : null;
+    tr.append(pick, name, create('td', fullNumber(task.points), 'number'), create('td', progressText, 'number'), detail,
+      create('td', rate == null ? '—' : decimals.format(rate), 'number'));
+    return tr;
+  }));
+}

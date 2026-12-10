@@ -512,7 +512,10 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       state.made.set(id, (state.made.get(id) ?? 0) - made);
       state.bank.set(id, Math.max(0, (state.bank.get(id) ?? 0) - (quantity - made)));
     }
-    return { steps: state.steps, missing, shoppingTargets: [...demand.keys()], shoppingDemand: demand, targetQuantity: 0 };
+    // bankUsed lists what the material steps take from the bank (e.g. ore for smelting), so callers that plan
+    // several lists in a row can take it out of their running bank.
+    return { steps: state.steps, missing, shoppingTargets: [...demand.keys()], shoppingDemand: demand, targetQuantity: 0,
+      bankUsed: state.bankUsed };
   }
   const targets = items ?? (target ? (preview || byQuantity ? [target] : productionFamily(index, target)) : [...index.producers]
     .filter(([, actions]) => actions.some(action => action.costs.length)).map(([id]) => id));

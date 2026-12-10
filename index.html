@@ -67,6 +67,11 @@
           <path d="M7.5 5.5H11v13H7.5M11 12h5.5"/>
         </svg><span>连锁产线</span>
       </a>
+      <a id="masteryLink" href="#mastery">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8-4.3-4.1 5.9-.9Z"/>
+        </svg><span>精通任务</span>
+      </a>
       <a id="combatLink" href="#combat">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="m4 20 5-5m-3-1 4 4m-2-3L19 4l2-1-1 5-9 9M20 20l-5-5m3-1-4 4M9 12 4 7 3 3l4 1 5 5"/>
@@ -540,6 +545,40 @@
       <section class="panel item-lookup-detail" id="itemLookupDetail" aria-label="物品详情"></section>
     </div>
   </div>
+  <div id="masteryPage" hidden>
+    <h1>精通任务</h1>
+    <section class="panel">
+      <div class="inputs">
+        <label>技能<select id="masterySkill"></select></label>
+        <label>排序<select id="masterySort">
+          <option value="rate">每小时精通点数</option>
+          <option value="time">耗时最短</option>
+          <option value="progress">最接近完成</option>
+        </select></label>
+        <label class="check"><input id="masteryShowManual" type="checkbox">显示需手动完成的任务</label>
+      </div>
+      <p class="muted">每项任务按当前存档和仓库单独规划。缺少的材料会按连锁产线补齐，并多备约 5%。按数量估算的步骤多留 3% 余量。</p>
+      <p class="status muted" role="status" id="masteryStatus">读取角色存档后可规划精通任务。</p>
+      <p class="status" id="masterySummary" hidden></p>
+      <div class="inputs" id="masteryRankControls" hidden>
+        <label>目标等级<select id="masteryRankTarget"></select></label>
+        <button id="masterySelectRank" type="button">选择达到该等级的任务</button>
+      </div>
+      <div class="inputs" id="masteryActions" hidden>
+        <button id="masteryAddSelected" type="button" disabled>将所选任务加入行动列队</button>
+        <button id="masterySelectReady" type="button">全选可加入的任务</button>
+        <button id="masteryClearSelection" type="button">清除选择</button>
+        <label class="check"><input id="masteryReplaceQueue" type="checkbox">替换当前行动列队</label>
+      </div>
+      <p class="status muted" id="masteryQueueNote" hidden></p>
+    </section>
+    <section class="panel">
+      <div class="scroll" id="masteryTable" hidden><table class="mastery-table">
+        <thead><tr><th><span class="sr-only">选择</span></th><th>精通任务名称</th><th class="number">点数</th><th class="number">进度</th><th>执行方案</th><th class="number">点数／小时</th></tr></thead>
+        <tbody id="masteryRows"></tbody>
+      </table></div>
+    </section>
+  </div>
   <div id="questsPage" hidden>
     <h1>任务材料</h1>
     <section class="panel">
@@ -766,6 +805,7 @@
 <script src="skill-training.js"></script>
 <script src="shop.js"></script>
 <script src="quests.js"></script>
+<script src="mastery.js"></script>
 <script src="item-lookup.js"></script>
 <script src="feedback-credits.js"></script>
 <script src="preferences.js"></script>

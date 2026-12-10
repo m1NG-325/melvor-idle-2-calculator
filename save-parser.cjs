@@ -229,7 +229,7 @@ function readAstrologyNodes(reader) {
   return unlocked;
 }
 
-function readMastery(components, levels, description, unlockedPets, astrologyNodes, constellations) {
+function readMastery(components, levels, description, unlockedPets, astrologyNodes, constellations, progressOut) {
   const reader = components?.get('MasteryGuild');
   if (!description || !reader) return [];
   if (reader.byte()) reader.string();
@@ -250,6 +250,25 @@ function readMastery(components, levels, description, unlockedPets, astrologyNod
   }
   const minor = astrologyNodes.filter(id => constellations.some(row => row.minorNodes.includes(id)));
   const major = astrologyNodes.filter(id => !minor.includes(id));
+  // Current value of a counted condition (level or statistic), for showing task progress.
+  function conditionValue(condition) {
+    const { Type, Data } = condition ?? {};
+    if (Type === 'MelvorBase:Level') return levels[localId(Data.Component.Entity)] ?? 0;
+    if (Type === 'MelvorBase:ValueStatistic' || Type === 'MelvorBase:ItemStatistic') {
+      const buffer = regions.get(Data.Statistic);
+      if (!buffer) return 0;
+      if (Type === 'MelvorBase:ValueStatistic') return new SaveCursor(buffer).double();
+      const key = Data.Item;
+      const stat = new SaveCursor(buffer);
+      const count = stat.count();
+      for (let i = 0; i < count; i++) {
+        const value = stat.double();
+        if (stat.string() === key) return value;
+      }
+      return 0;
+    }
+    return null;
+  }
   function conditionMet(condition) {
     if (!condition) return true;
     const { Type, Data } = condition;
@@ -293,7 +312,12 @@ function readMastery(components, levels, description, unlockedPets, astrologyNod
     const state = saved.get(task.id);
     const complete = !task.goal || (state?.goal?.id === task.goal && state.goal.complete) ||
       progressFor(task) >= task.max;
-    if (complete && conditionMet(task.condition) && (!task.trigger || state?.triggered)) earned += task.points;
+    const done = complete && conditionMet(task.condition) && (!task.trigger || state?.triggered);
+    if (done) earned += task.points;
+    if (progressOut) {
+      const progress = task.goal ? progressFor(task) : task.condition ? conditionValue(task.condition) : null;
+      progressOut[task.id] = { complete: done, ...(Number.isFinite(progress) && { progress }) };
+    }
   }
   return description.ranks.filter(rank => earned >= Math.ceil(total * rank.percent)).map(rank => rank.id);
 }
@@ -677,9 +701,12 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
     }
   }
   const ranks = {};
+  const masteryTasks = {};
   for (const [skill, description] of Object.entries(mastery)) {
     try {
-      ranks[skill] = readMastery(componentsFor(skill), levels, description, unlockedPets, astrologyNodes, constellations);
+      const progress = {};
+      ranks[skill] = readMastery(componentsFor(skill), levels, description, unlockedPets, astrologyNodes, constellations, progress);
+      masteryTasks[skill] = progress;
     } catch {
       onWarning('mastery', skill);
     }
@@ -687,7 +714,7 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
   return {
     ...header, levels, skillXp, equipped, skillToolbelt, skillFood, cookingCharges, ...inventory, ...readShopPurchases(shopReader),
     dungeonCompletions, slayerCompletions, slayerTasks, astrologyNodes, fishingPriorities, recipeStatistics, unlockedPets, ranks, combat,
-    questProgress, bonfire,
+    questProgress, bonfire, masteryTasks,
     xpSkillState,
     currencies: readCurrencies(bankComponents.get('Wallet'), header.currencies),
     date
