@@ -647,6 +647,7 @@
           placeholder="搜索目标物品" autocomplete="off"></label>
         <select id="productionTarget" hidden></select>
         <datalist id="productionTargets"></datalist>
+        <label>排行依据<select id="productionFocus"><option value="gp">净收益</option><option value="xp">总 XP</option></select></label>
         <label>计算方式<select id="productionMode"><option value="hours">按时长</option><option value="quantity">按目标数量</option></select></label>
         <div id="productionHoursField">
           <label>挂机时长（小时）<input id="productionHours" data-idle-duration type="number" value="8" min="0.016666666666666666" max="24" step="any" required></label>
@@ -657,6 +658,15 @@
         <label class="check"><input id="productionSellByproducts" type="checkbox">出售剩余副产物</label>
         <button id="addProductionComparison" type="button" disabled>加入对比</button>
         <input id="productionComparisonItems" type="hidden" value="[]">
+      </div>
+      <div id="productionBankField">
+        <p class="muted">不使用仓库库存时，下列物品仍从仓库取用。</p>
+        <div class="inputs">
+          <label>仓库取用物品<input id="productionBankItem" data-suggestions="items" placeholder="输入物品名称或 ID" autocomplete="off"></label>
+          <button id="addProductionBankItem" type="button">加入取用名单</button>
+          <input id="productionBankItems" type="hidden" value="[]">
+        </div>
+        <div id="productionBankList" class="kept-drop-list"></div>
       </div>
       <p class="status muted" role="status" id="productionStatus">选择角色存档后可估算连锁产线。</p>
       <p class="muted">以一个角色依次完成各步骤估算。仓库原料按售价扣除，副产物按出售设置计入收益。按可持续加成估算。</p>
@@ -670,7 +680,7 @@
       <p id="productionComparisonHint" class="muted">再选一个目标物品并加入对比。</p>
       <div class="scroll">
         <table class="production-table">
-          <thead><tr><th>目标物品</th><th>状态</th><th>预计数量</th><th>产线耗时</th><th>净 GP/小时</th><th>预计净收益</th><th>操作</th></tr></thead>
+          <thead><tr><th>目标物品</th><th>状态</th><th>预计数量</th><th>产线耗时</th><th>XP／小时</th><th>净 GP/小时</th><th>预计净收益</th><th>操作</th></tr></thead>
           <tbody id="productionComparisonRows"></tbody>
         </table>
       </div>

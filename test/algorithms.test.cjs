@@ -299,6 +299,75 @@ test('quantity buffers use the selected product rather than random byproducts or
   assert.deepEqual(plan({ ...fish, fish: [['ore', 2, 1, 1, 3]] }).steps.map(step => step.cycles), [6, 10]);
 });
 
+test('XP focus picks ingredient sources by XP rate, in both time and quantity plans', () => {
+  const smelt = (name, xp) => ({ ...recipe, id: 'Crafting:' + name, recipe: name, baseXp: xp, seconds: 1,
+    costs: [['ore', 1]], rewards: [['bar', 1, 1]] });
+  const forge = { ...recipe, id: 'Crafting:plate', recipe: 'plate', baseXp: 1, seconds: 1, costs: [['bar', 1]], rewards: [['plate', 1, 1]] };
+  const actions = [smelt('plain', 1), smelt('rich', 1000), forge];
+  const data = { items: { ore: { price: 0 }, bar: { price: 1 }, plate: { price: 5 } }, actions, xpActions: actions };
+  const actor = { ...profile, stock: { ore: 100 } };
+  const sources = options => planProduction(data, actor, indexProduction(data), 'plate', 1, true, productionCycle, options)
+    .find(plan => plan.item === 'plate').steps.map(step => step.action.id);
+  assert.deepEqual(sources({ focus: 'xp' }), ['Crafting:rich', 'Crafting:plate']);
+  assert.deepEqual(sources({ focus: 'xp', targetQuantity: 10 }), ['Crafting:rich', 'Crafting:plate']);
+  assert.deepEqual(sources({ focus: 'gp' }), ['Crafting:plain', 'Crafting:plate']);
+});
+
+test('XP focus compares ingredient sources by the XP rate of the whole chain', () => {
+  // 100 XP in 1 s looks better than 9,000 XP in 100 s on its own, but not once the 100 s final step is added.
+  const smelt = (name, xp, seconds) => ({ ...recipe, id: 'Crafting:' + name, recipe: name, baseXp: xp, seconds,
+    costs: [['ore', 1]], rewards: [['bar', 1, 1]] });
+  const forge = { ...recipe, id: 'Crafting:plate', recipe: 'plate', baseXp: 1, seconds: 100, costs: [['bar', 1]], rewards: [['plate', 1, 1]] };
+  const actions = [smelt('quick', 100, 1), smelt('slow', 9000, 100), forge];
+  const data = { items: { ore: { price: 0 }, bar: { price: 1 }, plate: { price: 5 } }, actions, xpActions: actions };
+  const actor = { ...profile, stock: { ore: 100 } };
+  const sources = options => planProduction(data, actor, indexProduction(data), 'plate', 1, true, productionCycle, options)
+    .find(plan => plan.item === 'plate').steps.map(step => step.action.id);
+  assert.deepEqual(sources({ focus: 'xp' }), ['Crafting:slow', 'Crafting:plate']);
+  assert.deepEqual(sources({ focus: 'xp', targetQuantity: 5 }), ['Crafting:slow', 'Crafting:plate']);
+});
+
+test("Woodcutting's per-cut extras other than the log count as bonus drops", () => {
+  const tree = { id: 'Woodcutting:tree', skill: 'Woodcutting', kind: 'Woodcutting', costs: [], rewards: [['log', 1, 1], ['seed', 1, 0.5]] };
+  const index = indexProduction({ items: { log: {}, seed: {} }, actions: [tree], xpActions: [] });
+  assert(index.bonusDrops.get('seed')?.has('Woodcutting:tree'));
+  assert(!index.bonusDrops.get('log')?.has('Woodcutting:tree'));
+});
+
+test('an item asked for directly can come from a bonus drop when its regular recipe cannot run', () => {
+  const fish = { ...recipe, id: 'Fishing:pool', skill: 'Fishing', kind: 'Fishing', minSeconds: 3, maxSeconds: 3,
+    costs: [], rewards: [], fishChance: 1, fish: [['ore', 1, 1, 1, 1]], special: [['pearl', 1, 0.5]] };
+  // The regular recipe is in a skill the character hasn't trained, so it can't run.
+  const press = { ...recipe, id: 'Smithing:pearl', skill: 'Smithing', costs: [['ore', 1]], rewards: [['pearl', 1, 1]], seconds: 1 };
+  const data = { ...catalog([fish, press]), items: { ...items, pearl: { price: 50 } } };
+  const actor = { ...profile, levels: { ...profile.levels, Fishing: 10 } };
+  const plans = planProduction(data, actor, indexProduction(data), 'pearl', 1, false, productionCycle, { targetQuantity: 5 });
+  assert.deepEqual(plans.find(plan => plan.item === 'pearl')?.steps.map(step => step.action.id), ['Fishing:pool']);
+});
+
+test('an ingredient falls back to a bonus drop when its regular recipe needs something unobtainable', () => {
+  const fish = { ...recipe, id: 'Fishing:pool', skill: 'Fishing', kind: 'Fishing', minSeconds: 3, maxSeconds: 3,
+    costs: [], rewards: [], fishChance: 1, fish: [['ore', 1, 1, 1, 1]], special: [['pearl', 1, 0.5]] };
+  // An unlocked pearl recipe whose input nothing can make or supply.
+  const press = { ...recipe, id: 'Crafting:pearl', recipe: 'pearl', costs: [['unobtainium', 1]], rewards: [['pearl', 1, 1]], seconds: 1 };
+  const ring = { ...recipe, id: 'Crafting:ring', recipe: 'ring', costs: [['pearl', 1]], rewards: [['ring', 1, 1]], seconds: 1 };
+  const data = { ...catalog([fish, press, ring]), items: { ...items, pearl: { price: 50 }, ring: { price: 100 }, unobtainium: { price: 1 } } };
+  const actor = { ...profile, stock: {}, levels: { ...profile.levels, Fishing: 10 } };
+  const ids = options => planProduction(data, actor, indexProduction(data), 'ring', 1, false, productionCycle, options)
+    .find(plan => plan.item === 'ring')?.steps.map(step => step.action.id);
+  assert.deepEqual(ids({ targetQuantity: 1 }), ['Fishing:pool', 'Crafting:ring']);
+  assert.deepEqual(ids({})?.at(-1), 'Crafting:ring');
+  assert(ids({}).includes('Fishing:pool'));
+});
+
+test("Mining's procs other than the rock's own ore count as bonus drops", () => {
+  const mine = { id: 'Mining:rock', skill: 'Mining', kind: 'Mining', costs: [], rewards: [['gem', 1, 0.01]],
+    ore: ['ore', 1, 0.5], bar: 'bar', stone: 'stone', essence: 'essence' };
+  const index = indexProduction({ items: { ore: {}, bar: {}, stone: {}, essence: {}, gem: {} }, actions: [mine], xpActions: [] });
+  for (const id of ['bar', 'stone', 'essence', 'gem']) assert(index.bonusDrops.get(id)?.has('Mining:rock'), id);
+  assert(!index.bonusDrops.get('ore')?.has('Mining:rock'));
+});
+
 test('Astral Offerings use the recipe requirement tier and replace crafting products', () => {
   const offering = { ...recipe, skill: 'Beastcrafting', offeringLevel: 79, modeProducts: ['gift', 'rareGift'] };
   const data = { ...catalog([offering]), astralOfferings: { requirements: [], rewards: [

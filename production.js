@@ -4,6 +4,7 @@ function indexProduction(catalog) {
   const producers = new Map();
   const products = new Map();
   const externalSources = new Map();
+  const bonusDrops = new Map();
   const actions = new Map([...catalog.actions, ...(catalog.xpActions ?? []), ...(catalog.itemUpgrades ?? []), ...(catalog.productionPurchases ?? [])]
     .map(action => [action.id, action]));
   for (const action of actions.values()) {
@@ -24,13 +25,35 @@ function indexProduction(catalog) {
       }
       if (!producers.has(id)) producers.set(id, []);
       producers.get(id).push(action);
+      // Random extras (special catches, junk, per-hit drops, events, Mining's procs besides the rock's own ore, and
+      // Woodcutting's per-cut extras besides the log) are not what the action is for.
+      if ((action.special ?? []).some(([item]) => item === id) || action.junk === id ||
+        (action.kind === 'Mining' && id !== action.ore?.[0]) ||
+        (action.kind === 'Woodcutting' && id !== action.rewards?.[0]?.[0]) ||
+        (action.hitRewards ?? []).some(([item]) => item === id) || (action.events ?? []).some(event => event.item === id)) {
+        if (!bonusDrops.has(id)) bonusDrops.set(id, new Set());
+        bonusDrops.get(id).add(action.id);
+      }
       const main = action.costs[0]?.[0];
       if (!main) continue;
       if (!products.has(main)) products.set(main, new Set());
       products.get(main).add(id);
     }
   }
-  return { producers, products, externalSources };
+  return { producers, products, externalSources, bonusDrops };
+}
+
+function isBonusDrop(index, id, action) {
+  return Boolean(index.bonusDrops?.get(id)?.has(action.id));
+}
+
+// Sources to try for an item, in passes: an ingredient tries its regular recipes first and falls back to random
+// bonus drops only when none of them can supply it; an item asked for directly may come from any source.
+function ingredientSourcePasses(index, id, direct) {
+  const all = index.producers.get(id) ?? [];
+  const bonus = all.filter(action => isBonusDrop(index, id, action));
+  return direct || !bonus.length || bonus.length === all.length ? [all] :
+    [all.filter(action => !bonus.includes(action)), bonus];
 }
 
 function productionFamily(index, target) {
@@ -90,8 +113,14 @@ function independentProductionBatches(sources, missing, costOf) {
 
 function planProduction(catalog, profile, index, target, hours, useStock, evaluateCycle,
   { preview = false, items, sellByproducts = false, keptItems = new Set(), sellFishingSpecial = true,
-    targetQuantity, reservePercent = 0, shopping, allowPurchases = true } = {}) {
+    targetQuantity, reservePercent = 0, shopping, allowPurchases = true, focus = 'gp', bankItems = [] } = {}) {
   const byQuantity = targetQuantity != null || Boolean(shopping);
+  // 'gp' ranks by net GP; 'xp' by total chain XP; 'xp:<Skill>' by that skill's XP only.
+  const xpFocus = typeof focus === 'string' && focus.startsWith('xp');
+  const xpFocusSkill = xpFocus && focus.startsWith('xp:') ? focus.slice(3) : null;
+  const focusXp = steps => steps.reduce((sum, step) =>
+    sum + (!xpFocusSkill || step.action?.skill === xpFocusSkill ? step.xp ?? 0 : 0), 0);
+  const focusValue = plan => productionFocusValue(plan, focus);
   if (target && !index.producers.has(target)) return [];
   if (!shopping && (byQuantity ? !Number.isSafeInteger(targetQuantity) || targetQuantity < 1 || (!target && !items) :
     !Number.isFinite(hours) || hours <= 0)) return [];
@@ -119,8 +148,11 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
   const fishingSpecials = sellFishingSpecial ? new Set() : new Set(catalog.actions.flatMap(action =>
     action.kind === 'Fishing' ? (action.special ?? []).map(([id]) => id) : []));
   const canSell = id => sellByproducts && !profile.keep?.includes(id) && !keptItems.has(id) && !fishingSpecials.has(id);
-  const initial = new Map(useStock ? Object.entries(profile.stock ?? {})
-    .filter(([id, count]) => Number.isFinite(count) && count > 0 && !profile.keep?.includes(id)) : []);
+  // With bank stock off, items on the "take from bank" list are still drawn from the bank.
+  const bankOnly = new Set(bankItems);
+  const initial = new Map(useStock || bankOnly.size ? Object.entries(profile.stock ?? {})
+    .filter(([id, count]) => (useStock || bankOnly.has(id)) && Number.isFinite(count) && count > 0 &&
+      !profile.keep?.includes(id)) : []);
   function newState() {
     return { seconds: 0, made: new Map(), supplied: new Map(), bank: new Map(initial), bankUsed: new Map(),
       wallet: new Map(Object.entries(profile.currencies ?? {})), direct: 0, goldCost: 0, bankCost: 0, externalCost: 0, steps: [] };
@@ -139,7 +171,14 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     }
     return total;
   };
-  const bestSource = (state, id, missing, trail, timeLimit, strategy) => {
+  // Focused XP per second of a chain, including the later steps (after) that will consume what it makes.
+  const noLaterSteps = { seconds: 0, xp: 0 };
+  const xpRate = (state, after) => {
+    const xp = focusXp(state.steps) + after.xp;
+    const seconds = state.seconds + after.seconds;
+    return seconds > 0 ? xp / seconds : xp > 0 ? Infinity : 0;
+  };
+  const bestSource = (state, id, missing, trail, timeLimit, strategy, after = noLaterSteps) => {
     if (trail.has(id)) return null;
     const nextTrail = new Set([...trail, id]);
     const needed = inventory(state, id) + missing;
@@ -151,7 +190,8 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       if (!enough(inventory(candidate, id), needed)) return;
       const cost = candidate.bankCost + candidate.goldCost + candidate.externalCost - candidate.direct -
         (sellByproducts ? saleValue(candidate, id) : 0);
-      const score = strategy.rate == null ? candidate.seconds : candidate.seconds * strategy.rate + cost;
+      // The XP strategy keeps the source giving the whole chain the best focused XP per second.
+      const score = strategy.xp ? -xpRate(candidate, after) : strategy.rate == null ? candidate.seconds : candidate.seconds * strategy.rate + cost;
       const winsTie = strategy.quantityMix ? cost < bestCost : candidate.seconds < best?.seconds;
       if (!best || score < bestScore || (score === bestScore && winsTie)) {
         best = candidate;
@@ -159,17 +199,20 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         bestCost = cost;
       }
     }
-    for (const action of index.producers.get(id) ?? []) {
-      const model = modelFor(action);
-      const quantity = model?.output.get(id);
-      const amount = strategy.quantityMix && model?.randomItems.has(id) ? quantity / (1 + reservePercent / 100) : quantity;
-      if (!(amount > 0)) continue;
-      sources.push({ model, amount });
-      const cycles = Math.max(1, roundUp(missing / amount));
-      if (!Number.isSafeInteger(cycles)) continue;
-      if (strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
-      const candidate = copy(state);
-      if (run(candidate, model, cycles, nextTrail, timeLimit, strategy)) consider(candidate);
+    for (const pass of ingredientSourcePasses(index, id, !trail.size)) {
+      for (const action of pass) {
+        const model = modelFor(action);
+        const quantity = model?.output.get(id);
+        const amount = strategy.quantityMix && model?.randomItems.has(id) ? quantity / (1 + reservePercent / 100) : quantity;
+        if (!(amount > 0)) continue;
+        sources.push({ model, amount });
+        const cycles = Math.max(1, roundUp(missing / amount));
+        if (!Number.isSafeInteger(cycles)) continue;
+        if (!strategy.xp && strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
+        const candidate = copy(state);
+        if (run(candidate, model, cycles, nextTrail, timeLimit, strategy, after)) consider(candidate);
+      }
+      if (best) break;
     }
     if (strategy.quantityMix && sources.length > 1) {
       const sorted = sources.sort((a, b) => a.model.seconds / a.amount - b.model.seconds / b.amount);
@@ -179,7 +222,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
             sum + (outputId !== id && canSell(outputId) ? amount * price(outputId) : 0), 0));
         if (batches.length > 1) {
           const candidate = copy(state);
-          if (batches.every(([model, count]) => run(candidate, model, count, nextTrail, timeLimit, strategy))) consider(candidate);
+          if (batches.every(([model, count]) => run(candidate, model, count, nextTrail, timeLimit, strategy, after))) consider(candidate);
         }
       }
       function fill(candidate, choices, outstanding, trial) {
@@ -194,7 +237,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
           while (low <= high) {
             const count = low === 1 && high === max ? max : Math.floor((low + high) / 2);
             const probe = copy(candidate);
-            if (run(probe, model, count, nextTrail, timeLimit, trial)) {
+            if (run(probe, model, count, nextTrail, timeLimit, trial, after)) {
               partial = probe;
               cycles = count;
               low = count + 1;
@@ -222,7 +265,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
           if (best && state.seconds + first.model.duration(count) > best.seconds) continue;
           strategy.quantityTrials.remaining--;
           const candidate = copy(state);
-          if (run(candidate, first.model, count, nextTrail, timeLimit, trial)) {
+          if (run(candidate, first.model, count, nextTrail, timeLimit, trial, after)) {
             fill(candidate, others, missing - count * first.amount, trial);
           }
         }
@@ -246,9 +289,9 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         for (const cycles of samples) {
           if (cycles < 1 || cycles > max) continue;
           const candidate = copy(state);
-          if (!run(candidate, model, cycles, nextTrail, timeLimit, single)) continue;
+          if (!run(candidate, model, cycles, nextTrail, timeLimit, single, after)) continue;
           const remaining = needed - inventory(candidate, id);
-          if (remaining <= 0 || run(candidate, fast.model, roundUp(remaining / fast.amount), nextTrail, timeLimit, single)) {
+          if (remaining <= 0 || run(candidate, fast.model, roundUp(remaining / fast.amount), nextTrail, timeLimit, single, after)) {
             consider(candidate);
           }
         }
@@ -256,8 +299,10 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     }
     return best;
   };
-  function run(state, model, cycles, trail, timeLimit, strategy) {
+  function run(state, model, cycles, trail, timeLimit, strategy, after = noLaterSteps) {
     const seconds = model.duration(cycles);
+    const xp = model.xpForCycles?.(cycles) ?? 0;
+    const focusedXp = !xpFocusSkill || model.action?.skill === xpFocusSkill ? xp : 0;
     if (!Number.isFinite(seconds) || state.seconds + seconds > timeLimit && !enough(timeLimit, state.seconds + seconds)) return false;
     const used = [];
     const held = [];
@@ -290,7 +335,8 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
           const missing = required - free();
           // Keep the cheapest route intact so the search can reduce its batch size to fit the deadline.
           const sourceLimit = strategy.unbounded ? Infinity : timeLimit - seconds;
-          const supply = bestSource(state, id, missing, trail, sourceLimit, strategy);
+          const supply = bestSource(state, id, missing, trail, sourceLimit, strategy,
+            strategy.xp ? { seconds: after.seconds + seconds, xp: after.xp + focusedXp } : after);
           if (supply) {
             Object.assign(state, supply);
           } else if (preview && (!index.producers.has(id) || (timeLimit === Infinity && strategy.rate == null)) && catalog.items[id]) {
@@ -336,7 +382,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     state.wallet.set('GoldPieces', (state.wallet.get('GoldPieces') ?? 0) + direct);
     state.seconds += seconds;
     state.steps.push({ action: model.action, cycles, seconds, used, output, restrictions, randomOutput: model.randomItems.size > 0,
-      xp: model.xpForCycles?.(cycles) ?? 0,
+      xp,
       sacrificeGp: (model.sacrifice?.gp ?? 0) * cycles });
     return true;
   }
@@ -347,6 +393,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     if (!byQuantity && !(output > 0) && !sacrificed) return null;
     let result;
     let bestNet = -Infinity;
+    let bestValue = -Infinity;
     let bestCycles;
     const fastest = { rate: null, alternatives: false };
     function search(strategy) {
@@ -361,9 +408,12 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         if (!fits) return false;
         const net = (state.made.get(item) ?? 0) * price(item) + state.direct - state.goldCost -
           state.bankCost - state.externalCost + (sellByproducts ? saleValue(state, item) : 0);
-        if (net > bestNet || (net === bestNet && state.seconds < result.seconds)) {
+        const value = xpFocus ? focusXp(state.steps) : net;
+        if (value > bestValue || (value === bestValue &&
+          (net > bestNet || (net === bestNet && state.seconds < result.seconds)))) {
           result = state;
           bestNet = net;
+          bestValue = value;
           bestCycles = cycles;
         }
         return true;
@@ -400,7 +450,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     }
     if (byQuantity) {
       result = bestSource(newState(), item, targetQuantity, new Set(), budget, {
-        ...fastest, quantityMix: true, quantityTrials: { remaining: 256 }
+        ...fastest, quantityMix: true, quantityTrials: { remaining: 256 }, xp: xpFocus
       });
     } else {
       search(fastest);
@@ -409,6 +459,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         const grossPerSecond = (sacrificed ? model.sacrifice.gp : output * price(item)) / model.seconds;
         if (Number.isFinite(grossPerSecond) && grossPerSecond > 0) search({ rate: grossPerSecond / 4 });
         search({ rate: 0, mix: true });
+        if (xpFocus) search({ xp: true });
       }
     }
     if (!result && preview && !byQuantity) {
@@ -433,9 +484,11 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       }
     }
     const elapsedHours = byQuantity ? result.seconds / 3600 : Math.max(hours, result.seconds / 3600);
+    const xp = focusXp(result.steps);
     return { item, quantity, targetQuantity, reservePercent, budgetSeconds: byQuantity ? null : budget,
-      sales, byproducts, byproductSales, materials, net, sacrifice,
-      netPerHour: elapsedHours > 0 ? net / elapsedHours : null, seconds: result.seconds,
+      sales, byproducts, byproductSales, materials, net, sacrifice, xp, focus,
+      netPerHour: elapsedHours > 0 ? net / elapsedHours : null, xpPerHour: elapsedHours > 0 ? xp / elapsedHours : null,
+      seconds: result.seconds,
       direct: result.direct, goldCost: result.goldCost, steps: result.steps, bankUsed: result.bankUsed, externalCost: result.externalCost, preview };
   }
   if (shopping) {
@@ -461,16 +514,36 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
   const targets = items ?? (target ? (preview || byQuantity ? [target] : productionFamily(index, target)) : [...index.producers]
     .filter(([, actions]) => actions.some(action => action.costs.length)).map(([id]) => id));
   const results = [];
+  const autoRanking = !target && !items;
   for (const item of targets) {
     let best = byQuantity ? solve(item) : null;
     for (const action of byQuantity ? [] : index.producers.get(item) ?? []) {
       if (action.kind === 'ShopPurchase') continue;
+      if (autoRanking && (!action.costs?.length || isBonusDrop(index, item, action))) continue;
       const plan = solve(item, action);
-      if (plan && (!best || plan.net > best.net || (plan.net === best.net && plan.seconds < best.seconds))) best = plan;
+      if (plan && (!best || focusValue(plan) > focusValue(best) || (focusValue(plan) === focusValue(best) &&
+        (plan.net > best.net || (plan.net === best.net && plan.seconds < best.seconds))))) best = plan;
     }
     if (best || target || items) results.push(best ?? { item });
   }
-  return results.sort((a, b) => (b.net ?? -Infinity) - (a.net ?? -Infinity) || Number(b.item === target) - Number(a.item === target));
+  results.sort((a, b) => focusValue(b) - focusValue(a) || (b.net ?? -Infinity) - (a.net ?? -Infinity) ||
+    Number(b.item === target) - Number(a.item === target));
+  if (!autoRanking) return results;
+  const finals = new Set();
+  return results.filter(plan => {
+    const action = plan.steps?.at(-1)?.action?.id;
+    if (!action) return true;
+    if (finals.has(action)) return false;
+    finals.add(action);
+    return true;
+  });
+}
+
+// What a plan is ranked by: net GP, or (XP focus) the focused XP per elapsed hour.
+function productionFocusValue(plan, focus = 'gp') {
+  if (!plan?.steps) return -Infinity;
+  if (typeof focus === 'string' && focus.startsWith('xp')) return plan.xpPerHour ?? plan.xp ?? -Infinity;
+  return plan.net ?? -Infinity;
 }
 
 function compareProduction(catalog, profile, index, items, hours, useStock, evaluateCycle, existing = [], saleOptions = {}) {
@@ -484,12 +557,15 @@ function compareProduction(catalog, profile, index, items, hours, useStock, eval
     { ...saleOptions, items: remaining, preview: true });
   for (const plan of previews) if (plan.steps) plans.set(plan.item, plan);
   const status = plan => !plan.steps ? 2 : plan.preview ? 1 : 0;
+  const xpFocus = saleOptions.focus?.startsWith?.('xp');
   return unique.map(item => plans.get(item) ?? { item }).sort((a, b) =>
-    status(a) - status(b) || (saleOptions.targetQuantity != null ? (a.seconds ?? Infinity) - (b.seconds ?? Infinity) : 0) ||
+    status(a) - status(b) ||
+    (xpFocus ? productionFocusValue(b, saleOptions.focus) - productionFocusValue(a, saleOptions.focus) : 0) ||
+    (saleOptions.targetQuantity != null ? (a.seconds ?? Infinity) - (b.seconds ?? Infinity) : 0) ||
     (b.net ?? -Infinity) - (a.net ?? -Infinity));
 }
 
-if (typeof module !== 'undefined') module.exports = { indexProduction, planProduction, compareProduction, productionTimedQueueSteps };
+if (typeof module !== 'undefined') module.exports = { indexProduction, planProduction, compareProduction, productionTimedQueueSteps, productionFocusValue };
 
 let productionView;
 
@@ -514,7 +590,11 @@ function initProduction(catalog) {
   });
   input.addEventListener('blur', () => syncProductionTarget(target.value));
   byId('productionOptions').addEventListener('submit', event => event.preventDefault());
-  for (const id of ['productionMode', 'productionHours', 'productionQuantity', 'productionReserve',
+  productionView.focusSkills = [...new Set([...productionView.index.producers.values()].flat()
+    .filter(action => action.skill && action.baseXp > 0).map(action => action.skill))];
+  byId('productionFocus').append(...productionView.focusSkills.map(skill => new Option(skill, 'xp:' + skill)));
+  localizeProductionFocus();
+  for (const id of ['productionFocus', 'productionMode', 'productionHours', 'productionQuantity', 'productionReserve',
     'productionStock', 'productionSellByproducts']) byId(id).addEventListener('input', () => {
     productionView.detail = undefined;
     renderProduction();
@@ -527,6 +607,62 @@ function initProduction(catalog) {
     if (productionView.index.producers.has(target.value)) setProductionComparison([...productionComparisonItems(), target.value]);
   });
   byId('clearProductionComparison').addEventListener('click', () => setProductionComparison([]));
+  const bankItem = byId('productionBankItem');
+  bankItem.addEventListener('input', () => bankItem.setCustomValidity(''));
+  // Listen on the parent, so the suggestion picker on the input sees Enter first: accepting a suggestion only fills
+  // in the field, and the next Enter adds it.
+  bankItem.parentElement.addEventListener('keydown', event => {
+    // Enter that confirms an input method's composition (Chinese, Japanese…) isn't a request to add the item.
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.target === bankItem && event.key === 'Enter' && !event.defaultPrevented) {
+      event.preventDefault();
+      addProductionBankItem();
+    }
+  });
+  byId('addProductionBankItem').addEventListener('click', addProductionBankItem);
+}
+
+function productionBankItems() {
+  try {
+    const saved = JSON.parse(byId('productionBankItems').value);
+    return Array.isArray(saved) ? [...new Set(saved)].filter(id => productionView.catalog.items[id]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function setProductionBankItems(items) {
+  byId('productionBankItems').value = JSON.stringify([...new Set(items)]);
+  productionView.detail = undefined;
+  renderProduction();
+  queuePreferences();
+}
+
+function addProductionBankItem() {
+  const input = byId('productionBankItem');
+  const id = findItem(input.value);
+  if (!id) {
+    input.setCustomValidity(t('请选择有效物品。'));
+    input.reportValidity();
+    return;
+  }
+  input.value = '';
+  setProductionBankItems([...productionBankItems(), id]);
+  input.focus();
+}
+
+function renderProductionBankItems() {
+  const items = productionBankItems();
+  byId('productionBankList').replaceChildren(...items.map(id => {
+    const name = gameName(productionView.catalog.items[id]) ?? t('未知物品');
+    const count = profile?.stock?.[id];
+    const button = create('button', name + (Number.isFinite(count) ? ' (' + fullNumber(count) + ')' : '') + ' ×');
+    button.type = 'button';
+    button.title = t('不再从仓库取用 {item}', { item: name });
+    button.setAttribute('aria-label', button.title);
+    button.addEventListener('click', () => setProductionBankItems(productionBankItems().filter(item => item !== id)));
+    return button;
+  }));
 }
 
 function productionComparisonItems() {
@@ -566,6 +702,25 @@ function localizeProduction() {
       ...Object.values(item?.names ?? {}), traditionalText(item?.names?.zh ?? item?.name)] };
   })));
   syncProductionTarget(byId('productionTarget').value);
+  localizeProductionFocus();
+}
+
+function localizeProductionFocus() {
+  const focus = byId('productionFocus');
+  const skillOptions = [...focus.options].filter(option => option.value.startsWith('xp:'));
+  for (const option of skillOptions) {
+    option.textContent = t('{skill} XP', { skill: skillName(option.value.slice(3), productionView.catalog.xpSkills ?? {}) });
+  }
+  skillOptions.sort((a, b) => a.textContent.localeCompare(b.textContent, uiLocale()));
+  focus.append(...skillOptions);
+}
+
+function productionFocus() {
+  return byId('productionFocus')?.value || 'gp';
+}
+
+function productionFocusLabel(plan) {
+  return plan.focus?.startsWith('xp') ? formatXp(plan.xp ?? 0) + ' XP' : formatGp(plan.net);
 }
 
 function renderProduction() {
@@ -579,6 +734,8 @@ function renderProduction() {
   byId('productionHoursField').hidden = hours.disabled = byQuantity;
   byId('productionQuantityField').hidden = quantity.disabled = !byQuantity;
   byId('productionReserveField').hidden = reserve.disabled = !byQuantity;
+  byId('productionBankField').hidden = byId('productionStock').checked;
+  renderProductionBankItems();
   const detail = byId('productionDetail');
   const target = byId('productionTarget').value;
   const comparisonItems = productionComparisonItems();
@@ -598,11 +755,14 @@ function renderProduction() {
   }
   const { catalog, index } = productionView;
   const useStock = byId('productionStock').checked;
-  const saleOptions = { sellByproducts: byId('productionSellByproducts').checked, keptItems: keptDrops,
+  const focus = productionFocus();
+  const xpFocus = focus.startsWith('xp');
+  const bankItems = useStock ? [] : productionBankItems();
+  const saleOptions = { sellByproducts: byId('productionSellByproducts').checked, keptItems: keptDrops, focus, bankItems,
     targetQuantity: byQuantity ? quantity.valueAsNumber : undefined, reservePercent: byQuantity ? reserve.valueAsNumber : 0 };
   const { date, name, combat, ...planningProfile } = profile;
   const autoKey = !target && !byQuantity ? JSON.stringify([
-    planningProfile, hours.valueAsNumber, useStock, saleOptions.sellByproducts, [...keptDrops].sort()
+    planningProfile, hours.valueAsNumber, useStock, saleOptions.sellByproducts, [...keptDrops].sort(), focus, bankItems
   ]) : null;
   const matches = autoKey && productionView.auto?.key === autoKey;
   const plans = matches ? productionView.auto.plans :
@@ -625,14 +785,22 @@ function renderProduction() {
   status.hidden = !status.textContent;
   results.hidden = !selected;
   if (selected) {
-    byId('productionHeading').textContent = t(selected.preview ? '目标产线 · 条件预估' : target ? '目标物品产线' : '已比较产线中的最高收益');
+    byId('productionHeading').textContent = t(selected.preview ? '目标产线 · 条件预估' : target ? '目标物品产线' : xpFocus ? '已比较产线中的最高 XP' : '已比较产线中的最高收益');
     byId('productionWinner').textContent = gameName(catalog.items[selected.item]);
     const totalXp = selected.steps.reduce((sum, step) => sum + (step.xp ?? 0), 0);
+    const timed = selected.seconds > 0 && selected.steps.every(step => step.seconds != null);
+    const focusSkill = focus.startsWith('xp:') ? focus.slice(3) : null;
+    const xpMetrics = !xpFocus ? [] : [
+      [focusSkill ? t('预计可获 {skill} XP', { skill: skillName(focusSkill, catalog.xpSkills ?? {}) }) : '预计可获 XP', formatXp(selected.xp ?? 0)],
+      ...(focusSkill && timed ? [[t('{skill} XP／小时', { skill: skillName(focusSkill, catalog.xpSkills ?? {}) }),
+        formatXp((selected.xp ?? 0) * 3600 / selected.seconds)]] : [])
+    ];
     byId('productionMetrics').replaceChildren(...[
+      ...xpMetrics,
       ['预计净收益', formatGp(selected.net)], ['净 GP/小时', selected.netPerHour == null ? '—' : fullNumber(selected.netPerHour)],
       [selected.sacrifice ? '预计献祭数量' : '预计数量', decimals.format(selected.quantity)],
       ['产线耗时', formatDuration(selected.seconds / 3600)],
-      ...(totalXp > 0 && selected.seconds > 0 && selected.steps.every(step => step.seconds != null)
+      ...(totalXp > 0 && timed
         ? [['产线总 XP／小时', formatXp(totalXp * 3600 / selected.seconds)]] : [])
     ].map(([label, value]) => {
       const metric = create('div', t(label));
@@ -646,15 +814,15 @@ function renderProduction() {
     }));
   }
   const options = byId('productionPlan');
-  options.replaceChildren(...detailPlans.map(({ item, net, preview }) => new Option(
-    [gameName(catalog.items[item]), formatGp(net), preview && t('条件预估')].filter(Boolean).join(' · '), item)));
+  options.replaceChildren(...detailPlans.map(plan => new Option(
+    [gameName(catalog.items[plan.item]), productionFocusLabel(plan), plan.preview && t('条件预估')].filter(Boolean).join(' · '), plan.item)));
   options.value = active?.item ?? '';
   byId('productionAlternatives').hidden = detailPlans.length < 2 && (Boolean(selected) || !detailPlans.length);
-  renderProductionComparison(compared, true, byQuantity);
+  renderProductionComparison(compared, true, byQuantity, xpFocus);
   renderProductionDetail(active);
 }
 
-function renderProductionComparison(plans, canCalculate, byQuantity) {
+function renderProductionComparison(plans, canCalculate, byQuantity, xpFocus = false) {
   const hint = byId('productionComparisonHint');
   hint.hidden = plans.length >= 2;
   const best = plans.length >= 2 ? plans.find(plan => plan.steps && !plan.preview) : undefined;
@@ -663,12 +831,13 @@ function renderProductionComparison(plans, canCalculate, byQuantity) {
     const name = productionTargetName(plan.item);
     const item = create('th', name);
     item.scope = 'row';
-    if (plan === best) item.append(create('small', t(byQuantity ? '可执行方案中耗时最短' : '可执行方案中收益最高'), 'production-compare-best'));
+    if (plan === best) item.append(create('small', t(xpFocus ? '可执行方案中 XP 最高' : byQuantity ? '可执行方案中耗时最短' : '可执行方案中收益最高'), 'production-compare-best'));
     const hasPlan = Boolean(plan.steps);
     const state = hasPlan ? (plan.preview ? '条件预估' : '当前可执行') : (canCalculate ? '暂无完整预估' : '待计算');
     row.append(item, create('td', [t(state), plan.sacrifice && t('献祭砧台')].filter(Boolean).join(' · '),
       plan.preview ? 'production-restriction' : undefined),
       ...[hasPlan ? decimals.format(plan.quantity) : '—', hasPlan ? formatDuration(plan.seconds / 3600) : '—',
+        hasPlan && plan.xp != null && plan.seconds > 0 ? formatXp(plan.xp * 3600 / plan.seconds) : '—',
         hasPlan && plan.netPerHour != null ? fullNumber(plan.netPerHour) : '—', hasPlan ? formatGp(plan.net) : '—']
         .map(value => create('td', value)));
     const actions = create('td');
