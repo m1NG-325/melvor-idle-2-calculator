@@ -576,6 +576,7 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
   const skillXp = {};
   const equipped = {};
   const skillToolbelt = {};
+  const skillFood = {};
   const cookingCharges = [];
   const unlockedPets = [];
   const bankComponents = componentsFor('Bank');
@@ -592,6 +593,12 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
       levels[skill] = levelFor(skillXp[skill]);
     }
     if (!Object.hasOwn(skills, skill)) continue;
+    try {
+      const food = components?.get('Food');
+      if (food?.byte()) skillFood[skill] = localId(food.string());
+    } catch {
+      onWarning('Food', skill);
+    }
     const pets = components?.get('Pets')?.regions();
     for (const [id, pet] of pets ?? []) {
       if (pet.byte()) unlockedPets.push(localId(id));
@@ -678,7 +685,7 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
     }
   }
   return {
-    ...header, levels, skillXp, equipped, skillToolbelt, cookingCharges, ...inventory, ...readShopPurchases(shopReader),
+    ...header, levels, skillXp, equipped, skillToolbelt, skillFood, cookingCharges, ...inventory, ...readShopPurchases(shopReader),
     dungeonCompletions, slayerCompletions, slayerTasks, astrologyNodes, fishingPriorities, recipeStatistics, unlockedPets, ranks, combat,
     questProgress, bonfire,
     xpSkillState,

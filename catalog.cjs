@@ -308,12 +308,17 @@ function makeCatalog(data) {
     const cookingModifiers = cookingTriggers?.length ? persistentModifiers(tool.Bonuses)
       .filter(modifier => modifier.skill === 'Cooking' && modifier.stat === 'FlatProficiency') : [];
     const skillCharges = skillChargeModel(tool);
+    // Food in a skill's food slot (e.g. sushi for Thieving) gives that skill bonuses while it's equipped.
+    const food = item.Capabilities?.['MelvorBase:Food'];
+    const foodSkill = food?.Bonuses?.Component?.Component === 'Food' ? localId(food.Bonuses.Component.Entity) : undefined;
+    const foodModifiers = foodSkill ? persistentModifiers(food.Bonuses.Modifiers) : [];
     return [item.Id, {
       name: item.DisplayName.Singular, price: item.SellsFor?.Currency === GOLD ? item.SellsFor.Quantity : 0,
       ...(tool ? { skillTool: { slotType: localId(tool.FitsInSlot), requirements: requirements(tool.Requirements),
         consumable: Boolean(tool.CanEquipQuantity || tool.ConsumesOn?.length) } } : {}),
       ...(modifiers.length ? { modifiers } : {}),
       ...(skillCharges ? { skillCharges } : {}),
+      ...(foodModifiers.length ? { skillFood: { skill: foodSkill, modifiers: foodModifiers } } : {}),
       ...(trap ? { huntingTrap: { type: localId(trap.TrapType),
         bonuses: persistentModifiers({ Component: trap.TrapBonuses }),
         failBonuses: persistentModifiers({ Component: trap.FailBonuses }) } } : {}),

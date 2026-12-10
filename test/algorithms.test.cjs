@@ -945,3 +945,15 @@ test('a locked target has its own conditional chain and external costs without r
   assert.equal(limited.seconds, 720);
   assert.ok(limited.steps.at(-1).restrictions.some(r => r.type === 'time'));
 });
+
+test('food in a skill food slot adds its bonus to that skill only while the bank has some', () => {
+  const thieve = { ...recipe, id: 'Thieving:test', skill: 'Thieving' };
+  const sushi = { skillFood: { skill: 'Thieving', modifiers: [{ stat: 'FlatStealth', value: 30 }] } };
+  const data = { items: { sushi, bread: {} } };
+  const stealth = (action, stock, skillFood = { Thieving: 'sushi' }) =>
+    actionModifiers(action, { skillFood, stock }, data)('FlatStealth');
+  assert.equal(stealth(thieve, { sushi: 5 }), 30);
+  assert.equal(stealth(thieve, {}), 0);
+  assert.equal(stealth(recipe, { sushi: 5 }, { Crafting: 'sushi' }), 0);
+  assert.equal(stealth(thieve, { bread: 5 }, { Thieving: 'bread' }), 0);
+});

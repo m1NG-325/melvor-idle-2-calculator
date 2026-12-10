@@ -24,6 +24,10 @@ function actionModifiers(action, profile, catalog, extraModifiers) {
       }
     }
   }
+  // Food in this skill's food slot (e.g. sushi for Thieving stealth), while the bank still has some.
+  const food = profile.skillFood?.[action.skill];
+  const foodBonus = food && catalog.items[food]?.skillFood;
+  if (foodBonus?.skill === action.skill && (profile.stock?.[food] ?? 0) > 0) add(foodBonus.modifiers);
   for (const [id, quantity] of Object.entries(profile.purchases ?? {})) add(catalog.shopModifiers?.[id], quantity);
   for (const id of profile.astrologyNodes ?? []) add(catalog.astrologyModifiers?.[id]);
   for (const id of profile.unlockedPets ?? []) add(catalog.petModifiers?.[id]);

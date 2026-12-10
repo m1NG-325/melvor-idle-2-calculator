@@ -183,7 +183,7 @@ function updateSkillTraining(character, settings) {
     unlocked(row, character, { requireVerified: true })).map(row => row.id);
   const scope = JSON.stringify([character.characterId, skill, hours, actionId, goal?.target, ignoreStock, available]);
   const key = JSON.stringify([scope, goal?.remaining, character.levels, character.stock, character.currencies,
-    character.equipped, character.skillToolbelt?.[skill], character.bonuses, character.xpBonuses, character.purchases,
+    character.equipped, character.skillToolbelt?.[skill], character.skillFood?.[skill], character.bonuses, character.xpBonuses, character.purchases,
     character.ranks, character.astrologyNodes, character.unlockedPets, character.questProgress, character.recipeStatistics,
     character.xpSkillState, character.fishingPriorities, character.excluded, character.confirmed]);
   if (skillTrainingState.key !== key && !(skillTrainingState.pending && skillTrainingState.scope === scope)) {
