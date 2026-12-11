@@ -7,6 +7,7 @@ const { Script } = require('node:vm');
 const { promisify } = require('node:util');
 const { gzipSync, gunzipSync } = require('node:zlib');
 const { findSteamGame, getBuild, readPackage } = require('./game-data.cjs');
+const { gameAssemblyPath } = require('./game-runtime.cjs');
 const { createGameLocalization } = require('./game-localization.cjs');
 const { makeCatalog } = require('./catalog.cjs');
 const { makeShopCatalog } = require('./shop-catalog.cjs');
@@ -15,9 +16,10 @@ const { findSaves, readHeader, readProfile, readCharacterStatistics, readCharact
 const { VERSION, RELEASES_URL, checkForUpdate, createLog } = require('./runtime.cjs');
 const { installUpdate, installedUpdates } = require('./updater.cjs');
 const { createActionRunner } = require('./action-runner.cjs');
-const { createGameBridge, directQueueSkills, hasBridgeAssembly } = require('./game-bridge.cjs');
+const { createGameBridge, directQueueSkills, hasBridgeAssembly, verifyBridgeRuntime } = require('./game-bridge.cjs');
 const { accountOrigin, createDesktopAccount, readAccountJson } = require('./desktop-account.cjs');
 const { createDesktopCredentialStore } = require('./desktop-credentials.cjs');
+const { createDesktopStartup, acquireDesktopRun } = require('./desktop-startup.cjs');
 const { createRemoteQueue } = require('./remote-queue.cjs');
 const { createCharacterSync } = require('./character-sync.cjs');
 const preferencesLimit = 512 * 1024;
@@ -92,7 +94,7 @@ async function writePreferences(request, response, json, preferencesFile, log, o
   }
 }
 
-async function launch({ root = __dirname, args = process.argv.slice(2), updateNotice, pickSave = chooseSaveFile } = {}) {
+async function launch({ root = __dirname, args = process.argv.slice(2), updateNotice, pickSave = chooseSaveFile, reportAddress } = {}) {
   const log = createLog(root);
   const preferencesFile = path.join(root, 'calculator-settings.json');
   let queuePreferencesData = readPreferences(preferencesFile);
@@ -214,6 +216,13 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     (!standalone || path.basename(source).toLowerCase() === 'melvor2.exe') &&
     hasBridgeAssembly()
     ? createGameBridge(game, { report: log.record }) : undefined;
+  let queueCompatibility = gameBridge && dataSource !== 'last-readable-build' ? 'checking' : 'unavailable';
+  if (queueCompatibility === 'checking') {
+    void verifyBridgeRuntime(gameAssemblyPath(game), AbortSignal.timeout(10000))
+      .then(() => { queueCompatibility = 'compatible'; }, error => {
+        queueCompatibility = error.message === 'bridge-build' ? 'incompatible' : 'unknown';
+      });
+  }
   const checkpointFile = path.join(root, 'calculator-queue-checkpoint.json');
   const actionRunner = gameBridge && dataSource !== 'last-readable-build' ? createActionRunner(gameBridge, directTargets, {
     report: log.record, toolSlots: catalog.skillToolSlots, items: catalog.items, resolveCharacter: queueCharacter,
@@ -226,10 +235,12 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       writeLocalJson(checkpointFile, value);
     }
   }) : undefined;
+  const desktopCredentials = createDesktopCredentialStore();
+  const desktopStartup = createDesktopStartup(root, source);
   const desktopAccount = createDesktopAccount(globalThis.fetch, () => {
     remoteQueue.disable();
     characterSync.disable();
-  }, createDesktopCredentialStore());
+  }, desktopCredentials);
   const characterSync = createCharacterSync({
     accountCookie: desktopAccount.cookie,
     readSnapshot(previous) {
@@ -249,6 +260,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     }
   });
   const remoteQueue = createRemoteQueue({
+    compatibility: () => queueCompatibility,
     runner: actionRunner, accountCookie: desktopAccount.cookie,
     syncSave: characterSync.syncOnce,
     installationFile: path.join(root, 'calculator-remote-installation.txt'),
@@ -297,8 +309,11 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     const report = progress => { installation = progress; };
     installUpdate(root, update.latest, VERSION, async directory => {
       const replacement = require(path.join(directory, 'start.cjs'));
-      return replacement.launch({ root, args: [source, '--no-open'], updateNotice: 'installed' });
+      return replacement.launch({ root, args: [source, '--no-open', ...(args.includes('--background') ? ['--background'] : [])],
+        updateNotice: 'installed', reportAddress });
     }, report).then(next => {
+      closed = true;
+      clearTimeout(retryRemote);
       remoteQueue.disable();
       characterSync.disable();
       log.record('update_installed', { latest: update.latest });
@@ -470,6 +485,18 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
           (request.method !== 'GET' || request.headers.origin) && request.headers.origin !== 'http://' + host) {
         return json(response, { state: 'failed' }, 403);
       }
+      if (route === 'remote-queue/startup' && ['GET', 'POST'].includes(request.method)) {
+        if (!desktopAccount.cookie()) return json(response, { state: 'sign-in' }, 401);
+        const data = request.method === 'POST' ? await readAccountJson(request) : null;
+        const mode = request.method === 'GET' ? 'status' : data?.mode;
+        if (!['status', 'enable', 'disable'].includes(mode)) return json(response, { state: 'failed' }, 400);
+        if (mode === 'enable') {
+          const saved = await desktopCredentials.read().catch(() => null);
+          if (!saved) return json(response, { state: 'remember-required' });
+          if (remoteQueue.status() !== 'online') return json(response, { state: 'remote-required' });
+        }
+        return json(response, { state: await desktopStartup(mode) });
+      }
       if (route === 'remote-queue/status' && request.method === 'GET') {
         return json(response, { state: remoteQueue.status() });
       }
@@ -500,14 +527,18 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return desktopAccount(route.slice('account/'.length), host, request, response, json);
     }
     if (route.startsWith('action-runner/')) {
-      if (!actionRunner) return json(response, { state: 'unavailable' });
+      if (!actionRunner) return json(response, { state: 'unavailable', compatibility: queueCompatibility, build: catalog.build });
       if (route === 'action-runner/status' && request.method === 'GET') {
-        return json(response, actionRunner.status(true));
+        return json(response, { ...actionRunner.status(true), compatibility: queueCompatibility, build: catalog.build });
       }
       if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
           request.headers['x-calculator-action-runner'] !== '1') return json(response, { state: 'failed' }, 403);
       return (async () => {
         try {
+          if (queueCompatibility === 'incompatible' && ['action-runner/start', 'action-runner/resume'].includes(route)) {
+            return json(response, { ...actionRunner.status(true), state: 'bridge-build', compatibility: queueCompatibility,
+              build: catalog.build }, 409);
+          }
           if (route === 'action-runner/cancel' || route === 'action-runner/cancel-keep') {
             actionRunner.cancel({ keepAction: route === 'action-runner/cancel-keep' });
           }
@@ -533,7 +564,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
             if (!selected) return json(response, { state: 'character-not-found' }, 409);
             actionRunner.start(steps, selected.name, repeat, characterId, selected.saveHash);
           } else return json(response, { state: 'failed' }, 404);
-          return json(response, actionRunner.status(true));
+          return json(response, { ...actionRunner.status(true), compatibility: queueCompatibility, build: catalog.build });
         } catch (error) {
           const state = ['busy', 'invalid-queue', 'queue-changed', 'character-mismatch', 'character-not-found'].includes(error.message) ? error.message :
             error.name === 'AbortError' ? 'cancelled' : 'failed';
@@ -683,11 +714,33 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       json(response, { error: '读取失败。可切换到手动设置。' }, 422);
     }
   }
+  let closed = false;
+  let retryRemote;
+  async function restoreBackground(url) {
+    if (closed) return;
+    try {
+      const origin = new URL(url).origin;
+      const response = await fetch(new URL('account/restore', url), {
+        method: 'POST', headers: { Origin: origin, 'X-Calculator-Account': '1' },
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!response.ok && response.status !== 401) throw new Error('background-restore-unavailable');
+      if (!desktopAccount.cookie() || closed) return;
+      const devices = await remoteQueue.devices(true);
+      if (devices.some(device => device.local && !device.paused) && remoteQueue.status() === 'disabled') {
+        retryRemote = setTimeout(() => void restoreBackground(url), 45000).unref();
+      }
+    } catch {
+      if (!closed) retryRemote = setTimeout(() => void restoreBackground(url), 45000).unref();
+    }
+  }
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       server.removeListener('error', reject);
       const url = 'http://127.0.0.1:' + server.address().port + prefix;
+      reportAddress?.(url);
+      if (args.includes('--background')) retryRemote = setTimeout(() => void restoreBackground(url), 1000).unref();
       console.log('Melvor Idle 2 Calculator v' + VERSION);
       console.log('Steam build: ' + catalog.build + ' | Actions: ' + catalog.actions.length);
       if (checksumMismatch) {
@@ -699,6 +752,8 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       console.log('请保留此窗口。按 Ctrl+C 退出。 / Keep this window open. Press Ctrl+C to exit.');
       void refreshUpdate();
       resolve({ url, close: () => new Promise(done => {
+        closed = true;
+        clearTimeout(retryRemote);
         remoteQueue.disable();
         characterSync.disable();
         actionRunner?.cancel();
@@ -708,24 +763,33 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   });
 }
 
+function openCalculator(url) {
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '$ErrorActionPreference = "Stop"; Start-Process -FilePath $env:MELVOR_CALCULATOR_URL'], {
+    env: { ...process.env, MELVOR_CALCULATOR_URL: url },
+    windowsHide: true,
+    stdio: 'ignore'
+  });
+  const showAddress = () => console.log('请在浏览器中打开上方地址。 / Open the address above in a browser.');
+  child.once('error', showAddress);
+  child.once('exit', code => { if (code !== 0) showAddress(); });
+}
+
 async function boot(args) {
+  const run = await acquireDesktopRun(__dirname);
+  if (run.existing) {
+    if (!args.includes('--no-open')) openCalculator(run.existing);
+    return;
+  }
   const candidates = [...installedUpdates(__dirname, VERSION).map(({ directory }) => directory), __dirname];
   let updateNotice;
   let lastError;
   for (const directory of candidates) {
     try {
       const start = directory === __dirname ? launch : require(path.join(directory, 'start.cjs')).launch;
-      const { url } = await start({ root: __dirname, args, updateNotice });
+      const { url } = await start({ root: __dirname, args, updateNotice, reportAddress: run.report });
       if (!args.includes('--no-open')) {
-        const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-          '$ErrorActionPreference = "Stop"; Start-Process -FilePath $env:MELVOR_CALCULATOR_URL'], {
-          env: { ...process.env, MELVOR_CALCULATOR_URL: url },
-          windowsHide: true,
-          stdio: 'ignore'
-        });
-        const showAddress = () => console.log('请在浏览器中打开上方地址。 / Open the address above in a browser.');
-        child.once('error', showAddress);
-        child.once('exit', code => { if (code !== 0) showAddress(); });
+        openCalculator(url);
       }
       return;
     } catch (error) {
@@ -733,6 +797,7 @@ async function boot(args) {
       updateNotice = 'restored';
     }
   }
+  run.release();
   console.error(lastError.message);
   const log = createLog();
   log.record('startup_failed', { code: /^[A-Z_0-9]+$/.test(lastError.code ?? '') ? lastError.code : 'startup_error' });
@@ -740,5 +805,8 @@ async function boot(args) {
   process.exitCode = 1;
 }
 
-if (require.main === module) void boot(process.argv.slice(2));
+if (require.main === module) void boot(process.argv.slice(2)).catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
 module.exports = { launch };

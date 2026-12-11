@@ -16,7 +16,7 @@ const { readChineseNames } = require('./game-labels.cjs');
 const englishLocalePath = 'Locale/en_GB.po';
 const chineseLocalePath = 'Locale/zh_CN.po';
 const marker = /^# Calculator-zh-CN (?:r\d+ )?[a-f0-9]{32}\r?\n/m;
-const localizationRevision = 'r15';
+const localizationRevision = 'r17';
 const currentMarker = new RegExp('^# Calculator-zh-CN ' + localizationRevision + ' [a-f0-9]{32}\\r?\\n');
 const cookingDifficultyTemplates = [
   '[color=#E9DFC1]Your [color=#FFD16D]Proficiency[/color]: 0[/color]',
@@ -65,6 +65,7 @@ const formattedScenes = [
   ['ranching_animal_details_view', ['Every 1h', 'Required Food', 'Every 24h']],
   ['mastery_guild_category_button', ['+2 Points per completion', '+{0:N0} Points per completion']],
   ['mastery_guild_category_select', ['Task Categories']],
+  ['constellation_select_view', ['Show Star Minimaps']],
   ['view_thieving_drops_modal', Object.keys(thievingRewardLabels).flatMap(label =>
     thievingRewardValues.map(value => label + ' (' + value + ')'))],
   ...['header_experience_component_view', 'header_experience_component_view_combat', 'header_experience_component_view_left',

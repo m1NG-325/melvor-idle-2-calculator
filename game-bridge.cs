@@ -250,6 +250,21 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
             "MelvorBase:" + goal.GetProperty("item").GetString() : null;
         var inventory = game.Entities.TryGetObjectById("MelvorBase:Bank", out var bank) && bank is BankEntity bankEntity
             ? bankEntity.Inventory : null;
+        if (root.TryGetProperty("skipWhenStock", out var conditions))
+        {
+            if (inventory is null || conditions.ValueKind != JsonValueKind.Array ||
+                conditions.GetArrayLength() < 1 || conditions.GetArrayLength() > 20) return "invalid-queue";
+            bool enough = true;
+            foreach (var condition in conditions.EnumerateArray())
+            {
+                var conditionItem = "MelvorBase:" + condition.GetProperty("item").GetString();
+                if (!inventory.ItemRegistry.TryGetObjectById(conditionItem, out var requiredItem) ||
+                    !condition.GetProperty("value").TryGetInt32(out var threshold) || threshold < 1 || threshold > 1000000000)
+                    return "invalid-queue";
+                enough &= inventory.GetQuantity(requiredItem) >= threshold;
+            }
+            if (enough) return "skipped-stock";
+        }
         if (itemId is not null && (inventory is null || !inventory.ItemRegistry.TryGetObjectById(itemId, out _)))
             return "invalid-queue";
         if (mode is "item" or "spent" && IsPerformingAction is null) return "game-error";
@@ -549,7 +564,7 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
     {
         var constellation = action.ActiveConstellations.Values.FirstOrDefault(entry => entry.Constellation.Id == id);
         if (constellation is null) return "unsupported";
-        if (!AstrologyActionComponent.AreConstellationRequirementsMet(constellation)) return "locked";
+        if (!CanUse(constellation, constellation.Constellation)) return "locked";
         return Start(game, action, () => action.StudyConstellation(constellation),
             () => ReferenceEquals(action.StudiedConstellation, constellation));
     }

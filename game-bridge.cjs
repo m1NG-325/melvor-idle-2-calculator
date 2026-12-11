@@ -279,4 +279,4 @@ function createGameBridge(game, { report = () => {} } = {}) {
   return { connect, send, restart, connected: () => Boolean(session && session.child.exitCode === null && session.child.signalCode === null) };
 }
 
-module.exports = { directQueueSkills, createGameBridge, prepareLinkedGame, hasBridgeAssembly };
+module.exports = { directQueueSkills, createGameBridge, prepareLinkedGame, hasBridgeAssembly, verifyBridgeRuntime };

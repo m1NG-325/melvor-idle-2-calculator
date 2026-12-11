@@ -22,7 +22,7 @@ function readRemoteInstallation(file) {
   }
 }
 
-function createRemoteQueue({ runner, readQueues, readCharacter, syncSave, accountCookie, installationFile, fetchRemote = globalThis.fetch, interval = 4000 }) {
+function createRemoteQueue({ runner, compatibility = () => undefined, readQueues, readCharacter, syncSave, accountCookie, installationFile, fetchRemote = globalThis.fetch, interval = 4000 }) {
   const pauseFile = installationFile && installationFile + '.paused';
   let device;
   let timer;
@@ -51,7 +51,7 @@ function createRemoteQueue({ runner, readQueues, readCharacter, syncSave, accoun
   function execute(command, signal) {
     if (!Number.isSafeInteger(command.expires) || command.expires <= Date.now()) return 'expired';
     if (command.kind === 'sync-save') return syncSave?.(signal) ?? 'failed';
-    if (!runner) return 'failed';
+    if (!runner || (command.kind !== 'stop' && compatibility() === 'incompatible')) return 'failed';
     if (command.kind === 'restart') {
       if (!runner.restart) return 'failed';
       try { runner.restart(); return 'accepted'; }
@@ -94,7 +94,7 @@ function createRemoteQueue({ runner, readQueues, readCharacter, syncSave, accoun
   async function poll(connection) {
     try {
       const { characterId, queues } = localQueues();
-      const { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries } =
+      const { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries, history } =
         runner?.status() ?? { state: 'unavailable' };
       const result = await api('poll', {
         queues: queues.map(({ id, name, revision }) => ({ id, name, revision })),
@@ -102,7 +102,7 @@ function createRemoteQueue({ runner, readQueues, readCharacter, syncSave, accoun
         busy: runner?.active() ?? false, reliableDelivery: true,
         ...(syncSave && { syncSave: true }),
         ...(runner?.restart && { restart: true }),
-        run: { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries }, ack: connection.ack
+        run: { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries, history, compatibility: compatibility() }, ack: connection.ack
       }, connection.headers, AbortSignal.any([connection.abort.signal, AbortSignal.timeout(10000)]));
       if (device !== connection) return;
       if (result.status === 401) {

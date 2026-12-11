@@ -1,6 +1,7 @@
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { brotliDecompressSync } = require('node:zlib');
+const ownTranslations = require('./vendor/own-game-zh.json');
 
 const gameAssembly = 'GamesByMalcs.Melvor2';
 const runtimeFolder = assembly => 'data_' + assembly + '_windows_x86_64';
@@ -20,6 +21,7 @@ const build27079290Duration = '2cec56005e5fe63898d61fe01ab595cbfd0ce8730b75652c2
 const build27079290DurationSize = 11847168;
 const build27079290Tracking = '64941dc46fcf72d13d27f62cc2e542d1a4f1b00561808a92728a57697ab8a4d5';
 const build27079290Ranching = 'd7ead5152b92d92ed3960eb3ba3a92db00f1e31a9ff94c299333845042ca3c15';
+const build27079290TreeHealth = 'a9ff49ecebc4a84810545d15c3e1beef677b8a490e7b74d3e6aeb0ab0f3225e1';
 const ranchingRuntimeTexts = [
   ['Wants Pets', '想被抚摸'],
   ["Doesn't want Pets", '无需抚摸'],
@@ -36,6 +38,7 @@ const queueRuntimes = new Map([
   [build27079290Duration, build27079290DurationSize],
   [build27079290Tracking, build27079290DurationSize],
   [build27079290Ranching, build27079290DurationSize],
+  [build27079290TreeHealth, build27079290DurationSize],
   ['0a5a9fff320aaaff781816dee0eee938d61d14982ba7f4523dd8ca31d95f27a9', 11732368],
   [currentRuntime, runtimeSize],
   [priorLocalizedRuntime, priorLocalizedSize],
@@ -48,7 +51,8 @@ const localizableRuntimes = new Map([
   [build27079290Runtime, build27079290Size],
   [build27079290Localized, build27079290Size],
   [build27079290Duration, build27079290DurationSize],
-  [build27079290Tracking, build27079290DurationSize]
+  [build27079290Tracking, build27079290DurationSize],
+  [build27079290Ranching, build27079290DurationSize]
 ]);
 function needsRuntimeLocalization(original) {
   return (original.length === build27079290Size || original.length === build27079290DurationSize) &&
@@ -68,15 +72,38 @@ function localizeRuntime(original) {
     localized = applyRuntimeDelta(localized, require('./vendor/game-runtime-zh-duration-27079290.json').data,
       build27079290Localized, build27079290Duration, build27079290DurationSize);
   }
-  if (hash !== build27079290Tracking) {
+  if (hash !== build27079290Tracking && hash !== build27079290Ranching) {
     replaceRuntimeText(localized, 'Select Tracking Period', '选择统计时段', '\u200b');
     if (digest(localized) !== build27079290Tracking) throw Error('runtime-patch-invalid');
   }
-  for (const [source, translated] of ranchingRuntimeTexts) {
-    replaceRuntimeText(localized, source, translated, '\u200b');
+  if (hash !== build27079290Ranching) {
+    for (const [source, translated] of ranchingRuntimeTexts) {
+      replaceRuntimeText(localized, source, translated, '\u200b');
+    }
+    if (digest(localized) !== build27079290Ranching) throw Error('runtime-patch-invalid');
   }
-  if (digest(localized) !== build27079290Ranching) throw Error('runtime-patch-invalid');
+  const treeHealthLabels = ['Tree Max HP (%)', 'Tree Max HP (Flat)', "Adjustment to the Tree's Max HP"];
+  for (const source of treeHealthLabels) {
+    replaceRuntimeText(localized, source, ownTranslations[source], '\u200b');
+  }
+  replaceTreeHealthMetadata(localized, treeHealthLabels);
+  if (digest(localized) !== build27079290TreeHealth) throw Error('runtime-patch-invalid');
   return localized;
+}
+
+function replaceTreeHealthMetadata(localized, labels) {
+  // The exported stats metadata also carries these strings as length-prefixed UTF-16.
+  const encode = (source, text) => Buffer.concat([
+    Buffer.from([source.length * 2]),
+    Buffer.from(text.padEnd(source.length, '\u200b'), 'utf16le')
+  ]);
+  const original = Buffer.concat(labels.map(source => encode(source, source)));
+  const translated = Buffer.concat(labels.map(source => encode(source, ownTranslations[source])));
+  const offset = localized.indexOf(original);
+  if (offset < 0 || translated.length !== original.length || localized.indexOf(original, offset + 1) !== -1) {
+    throw Error('runtime-patch-invalid');
+  }
+  translated.copy(localized, offset);
 }
 
 function replaceRuntimeText(localized, source, translated, padding = ' ') {

@@ -284,7 +284,8 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
       }
     });
     picker.addEventListener('change', () => { status.textContent = ''; });
-    controls.append(picker, button, status);
+    controls.append(picker, button);
+    controls.append(status);
     container.append(controls);
   }
   container.append(list);

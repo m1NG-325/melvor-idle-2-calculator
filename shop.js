@@ -46,7 +46,7 @@ function shopVisibility(upgrade, character, purchased) {
 }
 
 function calculateShoppingList(shop, items, selected, character, scope = 'all', purchaseFilter = 'pending', language = 'zh',
-  formatName = (names, fallback) => names?.[language] ?? fallback, upgradesReady = false) {
+  formatName = (names, fallback) => names?.[language] ?? fallback) {
   const resources = new Map();
   let upgradeCount = 0;
   let hiddenCount = 0;
@@ -62,7 +62,7 @@ function calculateShoppingList(shop, items, selected, character, scope = 'all', 
     const purchased = purchaseFilter === 'pending' ? 0 : bought;
     if (!remaining && !purchased) continue;
     const visibility = shopVisibility(upgrade, character, bought > 0);
-    if (upgradesReady && (!remaining || visibility.state !== 'visible' || visibility.unlocked !== true)) continue;
+    if (scope === 'ready' && (!remaining || visibility.state !== 'visible' || visibility.unlocked !== true)) continue;
     if (visibility.state === 'hidden') hiddenCount++;
     if (visibility.state === 'unknown') unknownCount++;
     if (scope === 'visible' && visibility.state !== 'visible') continue;
@@ -156,7 +156,20 @@ function initShop(shop, items) {
   byId('shopClear').addEventListener('click', () => { selected.clear(); refreshSelection(); queuePreferences(); });
   byId('shopSearch').addEventListener('input', renderShop);
   byId('shopShortages').addEventListener('change', renderShop);
-  byId('shopUpgradesReady').addEventListener('change', renderShop);
+  byId('shopQueueableOnly').addEventListener('change', renderShop);
+  byId('shopSelectVisibleRows').addEventListener('click', () => {
+    const { byPurchase, rows } = shopView.queueChoices;
+    const mode = byPurchase ? 'purchase' : 'resource';
+    const keys = rows.filter(row => shopSelectable(row, byPurchase)).map(row => shopRowKey(row, byPurchase));
+    const selected = shopView.choices[mode];
+    const clear = keys.every(key => selected.has(key));
+    for (const key of keys) {
+      if (clear) selected.delete(key);
+      else selected.add(key);
+    }
+    byId('shopQueueStatus').textContent = '';
+    renderShop();
+  });
   byId('shopScope').addEventListener('change', renderShop);
   byId('shopPurchaseFilter').addEventListener('change', renderShop);
   byId('shopLayout').addEventListener('change', renderShop);
@@ -179,10 +192,9 @@ function renderShop() {
   const purchaseFilter = purchases.disabled ? 'pending' : purchases.value;
   const showPurchased = purchaseFilter !== 'pending';
   const showPending = purchaseFilter !== 'purchased';
-  const upgradesReady = byId('shopUpgradesReady');
-  upgradesReady.disabled = !character.date || !showPending || scope === 'reference';
-  const list = calculateShoppingList(shop, items, selected, character, scope, purchaseFilter, uiLocale(), localizedName,
-    upgradesReady.checked && !upgradesReady.disabled);
+  const queueableOnly = byId('shopQueueableOnly');
+  queueableOnly.disabled = !character.characterId || !showPending || scope === 'reference' || !actionQueue.targets.size;
+  const list = calculateShoppingList(shop, items, selected, character, scope, purchaseFilter, uiLocale(), localizedName);
   const search = byId('shopSearch').value.trim().toLocaleLowerCase();
   const shortages = byId('shopShortages');
   shortages.disabled = !character.date || !showPending;
@@ -204,7 +216,9 @@ function renderShop() {
       ...Object.values(upgrade.names ?? {}), ...costs.flatMap(cost => [cost.id, cost.type === 'currency' ?
         shopCurrencyName(cost.id) : gameName(items[cost.id])])]);
   });
-  const rows = byPurchase ? purchasesShown : matches;
+  const matching = byPurchase ? purchasesShown : matches;
+  const rows = queueableOnly.checked && !queueableOnly.disabled ?
+    matching.filter(row => shopRowCanQueue(row, byPurchase, character)) : matching;
   shopView.queueChoices = { byPurchase, rows };
 
   byId('shopStatus').textContent = [
@@ -224,6 +238,7 @@ function renderShop() {
     : '带已购标记的商品按首次购买规划。普通可重复购买的补给不计入。');
   byId('shopScopeHelp').textContent = t({
     visible: '按存档的商店显示设置筛选。游戏开启「显示锁定项」时，这里也会统计可见但尚未解锁的升级。',
+    ready: '仅统计已显示且已满足购买条件的待购升级。',
     all: '统计本版正式商店里所有升级，包含还没显示或解锁的项目。展开资源可查看显示状态和前置条件。',
     reference: '这里只列安装数据中有价格的未上架或旧测试条目，费用单独统计。'
   }[scope]);
@@ -236,6 +251,7 @@ function renderShop() {
     scope === 'visible' && !character.date ? '载入角色存档后可判断当前显示的升级。也可以切换到「全部已知」。' :
     list.upgradeCount === 0 ? (showPending ? '所选类别没有匹配的升级。' : '所选类别没有已购升级。') :
       !list.resources.length ? '所选升级无需支付资源。' :
+        queueableOnly.checked && !queueableOnly.disabled ? '当前结果中没有可加入行动列队的缺料。' :
         search ? '没有匹配的资源或升级。' : '所选升级的资源已经够用。');
 
   const container = byId('shopResources');
@@ -266,6 +282,38 @@ function shoppingCheckbox(mode, key, name) {
   return input;
 }
 
+function shopRowKey(row, byPurchase) {
+  return byPurchase ? row.upgrade.id : row.type + ':' + row.id;
+}
+
+function shopSelectable(row, byPurchase) {
+  return byPurchase ? row.remaining > 0 && row.upgrade.costs.length > 0 : row.total > 0;
+}
+
+function shopRowCanQueue(row, byPurchase, character) {
+  if (!shopSelectable(row, byPurchase)) return false;
+  const itemCosts = byPurchase ? row.upgrade.costs.map(cost => ({ ...cost, total: cost.quantity * row.remaining })) : [row];
+  const shopping = new Map();
+  for (const { id, type, total } of itemCosts) {
+    if (type === 'item') shopping.set(id, (shopping.get(id) ?? 0) + total);
+  }
+  if (![...shopping].some(([id, count]) => count > (character.stock?.[id] ?? 0))) return false;
+  const skills = catalog.queueSkills;
+  if (shopView.queueEligibilityProfile !== character) {
+    shopView.queueEligibilityProfile = character;
+    shopView.queueEligibility = new Map();
+  }
+  const key = JSON.stringify([...shopping].sort(([a], [b]) => a.localeCompare(b)));
+  if (!shopView.queueEligibility.has(key)) {
+    const plan = planProduction(catalog, character, productionView.index, null, 0, true, productionCycle,
+      { shopping, allowPurchases: false });
+    const steps = productionQueueSteps(plan);
+    shopView.queueEligibility.set(key, !plan.missing.length && steps.length > 0 && steps.length <= maxQueueSteps &&
+      steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill)));
+  }
+  return shopView.queueEligibility.get(key);
+}
+
 function selectedShoppingCosts() {
   const { byPurchase, rows } = shopView.queueChoices;
   const selected = shopView.choices[byPurchase ? 'purchase' : 'resource'];
@@ -282,33 +330,33 @@ function selectedShoppingCosts() {
 }
 
 function updateShoppingQueueButton() {
-  byId('shopToQueue').disabled = !shopView.character?.characterId || !selectedShoppingCosts().length;
+  const { byPurchase, rows } = shopView.queueChoices;
+  const selected = shopView.choices[byPurchase ? 'purchase' : 'resource'];
+  const keys = rows.filter(row => shopSelectable(row, byPurchase)).map(row => shopRowKey(row, byPurchase));
+  const selectAll = byId('shopSelectVisibleRows');
+  selectAll.disabled = !keys.length;
+  selectAll.textContent = t(keys.length && keys.every(key => selected.has(key)) ? '取消全选当前结果' : '全选当前结果');
+  const costs = selectedShoppingCosts();
+  byId('shopToQueue').disabled = !shopView.character?.characterId || !costs.length;
 }
 
-function addShoppingQueue() {
-  const actor = shopView.character;
-  const notice = byId('shopQueueStatus');
-  const costs = selectedShoppingCosts();
-  const missingCurrencies = costs.filter(cost => cost.type === 'currency' && cost.total > (actor.currencies?.[cost.id] ?? 0));
-  const shopping = new Map(costs.filter(cost => cost.type === 'item').map(cost => [cost.id, cost.total]));
+function planShoppingQueue(shopping, actor) {
   const result = planProduction(catalog, actor, productionView.index, null, 0, true, productionCycle, { shopping, allowPurchases: false });
   if (result.missing.length) {
-    notice.textContent = t('以下材料暂无可执行的产线：{items}', { items: result.missing.map(questItem).join(' · ') });
-    return;
+    return { error: t('以下材料暂无可执行的产线：{items}', { items: result.missing.map(questItem).join(' · ') }) };
   }
-  const steps = productionQueueSteps(result);
-  if (steps.some(step => !validQueueStep(step))) {
-    notice.textContent = t('所选产线包含需手动完成的步骤，无法整批加入队列。');
-    return;
+  const steps = productionQueueSteps(result, false);
+  const planned = steps.map(step => step.goal?.value);
+  if (steps.some(step => !validQueueStep(step) ||
+    !catalog.queueSkills?.includes(actionQueue.targets.get(step.key)?.skill))) {
+    return { error: t('这套方案含需手动执行的步骤。') };
   }
   if (!steps.length) {
-    notice.textContent = t(missingCurrencies.length ? '所选项目的货币仍有缺口，需另行准备。' : '所选项目的材料已齐备。');
-    return;
+    return { steps };
   }
   const start = actionQueue.steps.length;
   if (start + steps.length > maxQueueSteps) {
-    notice.textContent = t('队列最多可添加 200 步。');
-    return;
+    return { error: t('队列最多可添加 200 步。') };
   }
   for (let pass = 0; pass <= steps.length; pass++) {
     const forecast = queueForecast([...actionQueue.steps, ...steps], actor, catalog, actionQueue.targets);
@@ -320,16 +368,58 @@ function addShoppingQueue() {
     });
     if (index < start || pass === steps.length || !fixes.length || fixes.some(({ earlier, missing }) =>
       !earlier || !missing || !validQueueStep({ ...earlier, goal: { ...earlier.goal, value: earlier.goal.value + missing } }))) {
-      notice.textContent = t('计划预计在第 {step} 步中断，请先检查缺料或解锁条件。', { step: index + 1 });
-      return;
+      const issue = forecast[index];
+      const reason = [t(issue.reason), issue.detail, ...(issue.missing ?? []).map(({ id, currency, missing }) =>
+        (currency ? shopCurrencyName(id) : questItem(id)) + ' × ' + fullNumber(missing))].filter(Boolean).join(' · ');
+      return { error: t('第 {step} 步：{detail}', { step: index + 1, detail: reason }) };
     }
     for (const { earlier, missing } of fixes) earlier.goal.value += missing;
   }
-  if (missingCurrencies.length) {
-    const names = missingCurrencies.map(cost => shopCurrencyName(cost.id)).join(' · ');
-    if (!confirm(t('仍需另行准备 {items}。继续添加材料产线？', { items: names }))) return;
+  const guarded = productionQueueSteps(result).map((step, index) => {
+    const repaired = steps[index]?.goal;
+    if (repaired?.type !== 'item' || repaired.value <= (planned[index] ?? Infinity)) return step;
+    return { ...step, goal: step.goal?.type === 'owned' ?
+      { ...step.goal, value: step.goal.value + repaired.value - planned[index] } : repaired };
+  });
+  return { steps: guarded };
+}
+
+function addShoppingQueue() {
+  const actor = shopView.character;
+  const notice = byId('shopQueueStatus');
+  if (queueBusy()) {
+    notice.textContent = t('挂机中，队列已锁定。');
+    return;
   }
-  if (!appendQueuePlan(steps)) notice.textContent = t(queueBusy() ? '挂机中，队列已锁定。' : '队列最多可添加 200 步。');
+  const costs = selectedShoppingCosts();
+  const manual = costs.filter(cost => cost.type === 'currency' && cost.total > (actor.currencies?.[cost.id] ?? 0))
+    .map(cost => shopCurrencyName(cost.id) + ' × ' + fullNumber(cost.total - (actor.currencies?.[cost.id] ?? 0)));
+  const shopping = new Map(costs.filter(cost => cost.type === 'item').map(cost => [cost.id, cost.total]));
+  const complete = planShoppingQueue(shopping, actor);
+  let steps = complete.steps ?? [];
+  const skipped = [];
+  if (complete.error) {
+    const accepted = new Map();
+    for (const [id, count] of shopping) {
+      const candidate = planShoppingQueue(new Map([...accepted, [id, count]]), actor);
+      if (candidate.error) {
+        const missing = Math.max(0, count - (actor.stock?.[id] ?? 0));
+        skipped.push(questItem(id) + ' × ' + fullNumber(missing) + ' · ' + candidate.error);
+      } else {
+        accepted.set(id, count);
+        steps = candidate.steps;
+      }
+    }
+  }
+  const problems = [...skipped, ...manual];
+  if (!steps.length) {
+    notice.textContent = problems.length ? t('需另行准备：{items}', { items: problems.join('\n') }) :
+      t('所选项目的材料已齐备。');
+    return;
+  }
+  if (problems.length && !confirm(t('可加入 {count} 步。以下材料需另行准备，是否加入可执行部分？\n{items}',
+    { count: steps.length, items: problems.join('\n') }))) return;
+  if (!appendQueuePlan(steps)) notice.textContent = t('队列最多可添加 200 步。');
 }
 
 function renderShopPurchase({ upgrade, remaining, purchased, visibility }, expanded, showPurchased, showPending) {

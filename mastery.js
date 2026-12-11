@@ -315,11 +315,12 @@ function masteryRows(skill) {
 }
 
 function initMastery() {
-  // Skill options are filled once a save is read, after saved preferences were applied.
   const saved = preferences.fields?.masterySkill;
   if (typeof saved === 'string') byId('masterySkill').dataset.saved = saved;
-  for (const id of ['masterySkill', 'masterySort', 'masteryShowManual']) byId(id).addEventListener('input', () => {
+  renderMasteryDifficulties();
+  for (const id of ['masterySkill', 'masteryDifficulty', 'masterySort', 'masteryShowManual']) byId(id).addEventListener('input', () => {
     masteryView.selected.clear();
+    byId('masteryQueueNote').hidden = true;
     renderMastery();
     queuePreferences();
   });
@@ -339,7 +340,7 @@ function renderMasteryRanks(skill, ready) {
   const info = masteryRankInfo(skill);
   const select = byId('masteryRankTarget');
   const current = select.value;
-  const name = rank => masteryLabel(rank.id);
+  const name = rank => rank ? gameName(rank) ?? masteryLabel(rank.id) : '—';
   const options = info.ranks.filter(rank => rank.points > info.earned).map(rank => new Option(
     t('{rank}（需 {points} 点，还差 {need} 点）', { rank: name(rank), points: fullNumber(rank.points), need: fullNumber(rank.points - info.earned) }),
     rank.id));
@@ -354,9 +355,11 @@ function renderMasteryRanks(skill, ready) {
 function masteryVisibleRows() {
   const skill = byId('masterySkill').value;
   if (!skill || !profile?.characterId) return [];
+  const difficulty = byId('masteryDifficulty').value;
   const showManual = byId('masteryShowManual').checked;
   const sort = byId('masterySort').value;
   const rows = masteryRows(skill).filter(row => row.plan.status !== 'complete' &&
+    (!difficulty || row.task.tier === difficulty) &&
     (showManual || ['ready', 'materials'].includes(row.plan.status)));
   const order = { ready: 0, materials: 1, locked: 2, manual: 3 };
   const hours = row => row.plan.seconds > 0 ? row.plan.seconds / 3600 : Infinity;
@@ -378,6 +381,7 @@ function planMasteryBatch(skill, chosen) {
   const skipped = [];
   const covered = [];
   let seconds = 0;
+  let preparation = 0;
   // Tasks with the same goal (e.g. cook 250 and cook 2,000 Shrimp) count the same work, so an earlier task's
   // amount already counts toward a later one.
   const queued = new Map();
@@ -397,11 +401,12 @@ function planMasteryBatch(skill, chosen) {
     }
     steps.push(...plan.steps);
     seconds += plan.seconds;
+    preparation += plan.materials?.steps.reduce((sum, step) => sum + (step.seconds ?? 0), 0) ?? 0;
     covered.push(row);
     spendMasteryPlan(character, plan);
     queued.set(shared, (queued.get(shared) ?? 0) + plan.amount.remaining);
   }
-  return { steps, skipped, covered, seconds, points: covered.reduce((sum, row) => sum + row.task.points, 0) };
+  return { steps, skipped, covered, seconds, preparation, points: covered.reduce((sum, row) => sum + row.task.points, 0) };
 }
 
 // Mastery Guild rank thresholds: a rank needs ceil(total task points × its percent), as in the game.
@@ -412,7 +417,7 @@ function masteryRankInfo(skill) {
   const progress = profile.masteryTasks?.[skill] ?? {};
   const earned = data.tasks.filter(task => progress[task.id]?.complete).reduce((sum, task) => sum + task.points, 0);
   const ranks = [...(data.ranks ?? [])].sort((a, b) => a.percent - b.percent)
-    .map(rank => ({ id: rank.id, points: Math.ceil(total * rank.percent) }));
+    .map(rank => ({ ...rank, points: Math.ceil(total * rank.percent) }));
   const current = ranks.filter(rank => earned >= rank.points).at(-1);
   return { total, earned, ranks, current, next: ranks.find(rank => earned < rank.points) };
 }
@@ -420,8 +425,8 @@ function masteryRankInfo(skill) {
 // Pick the ready tasks that reach the point target in the least total time. Tasks with the same goal are nested
 // (finishing "cook 2,000" also finishes "cook 250"), so each goal is a ladder that is climbed from the bottom.
 function chooseMasteryForRank(skill, need) {
-  const ready = masteryRows(skill).filter(row => row.plan.status === 'ready' && row.plan.seconds > 0);
   const order = masteryVisibleRows();
+  const ready = order.filter(row => row.plan.status === 'ready' && row.plan.seconds > 0);
   const excluded = new Set();
   let result;
   for (let pass = 0; pass < 10; pass++) {
@@ -508,23 +513,71 @@ function addSelectedMasteryTasks() {
   const skill = byId('masterySkill').value;
   const notice = byId('masteryQueueNote');
   const chosen = masteryVisibleRows().filter(row => masteryView.selected.has(row.task.id));
-  const { steps, skipped: skippedRows } = planMasteryBatch(skill, chosen);
-  const skipped = skippedRows.map(row => row.text);
-  const replace = byId('masteryReplaceQueue').checked && !queueBusy();
-  const previous = replace ? actionQueue.steps.splice(0) : [];
+  const batch = planMasteryBatch(skill, chosen);
+  const { steps, skipped, covered, points, seconds, preparation } = batch;
   if (!steps.length) {
-    actionQueue.steps.push(...previous);
     notice.textContent = t('所选任务都无法加入队列。');
-  } else if (!appendQueuePlan(steps)) {
-    actionQueue.steps.push(...previous);
-    notice.textContent = t(queueBusy() ? '挂机中，队列已锁定。' : '队列最多可添加 200 步。');
     notice.hidden = false;
     return;
-  } else {
-    notice.textContent = skipped.length ? t('已跳过材料不足的任务：{tasks}', { tasks: skipped.join(' · ') }) : '';
-    masteryView.selected.clear();
   }
-  notice.hidden = !notice.textContent;
+  const dialog = byId('masteryQueuePreview');
+  const originalQueue = actionQueue.steps;
+  const originalKey = queuePlanKey(originalQueue);
+  const replace = byId('masteryReplaceQueue').checked;
+  const forecast = queueForecast(replace ? steps : [...originalQueue, ...steps], profile, catalog, actionQueue.targets);
+  byId('masteryPreviewSummary').textContent = t('{count} 项任务 · {points} 点 · 备料 {prepare} · 行动 {action}', {
+    count: covered.length, points, prepare: formatXpDuration(preparation / 3600),
+    action: formatXpDuration(Math.max(0, seconds - preparation) / 3600)
+  });
+  byId('masteryPreviewTasks').replaceChildren(...[
+    ...covered.map(row => row.text + ' · ' + t('{value} 点', { value: row.task.points })),
+    ...skipped.map(row => t('无法加入：{name}', { name: row.text }))
+  ].map(text => create('li', text)));
+  const before = originalQueue.length;
+  const after = replace ? steps.length : before + steps.length;
+  const bounds = t(replace ? '将替换当前队列（{before} 步 → {after} 步）' :
+    '将追加到当前队列（{before} 步 → {after} 步）', { before, after });
+  const preview = [bounds, t('包含 {count} 个计划步骤', { count: steps.length })];
+  if (forecast.some(row => row.blocked)) preview.push(t('开工检查发现可能中断的步骤，入队后请核对。'));
+  const invalid = !steps.every(validQueueStep);
+  if (invalid) preview.push(t('这套方案含需手动执行的步骤。'));
+  if (after > maxQueueSteps) preview.push(t('队列最多可添加 200 步。'));
+  const effect = byId('masteryPreviewQueue');
+  effect.textContent = preview.join(' · ');
+  effect.toggleAttribute('data-replace', replace);
+  const describe = step => {
+    const target = actionQueue.targets.get(step.key);
+    const action = target ? queueLabel(target) : t('未知行动');
+    const goal = step.goal;
+    const detail = !goal ? step.minutes > 0 ? formatXpDuration(step.minutes / 60) : t('无时限') :
+      t({ level: '达到等级 {value}', item: '获得 {item} × {value}', owned: '拥有 {item} × {value}',
+        spent: '花费 {item} × {value}', remaining: '{item} 剩余 {value} 或更少', recipes: '制作 {value} 次' }[goal.type],
+      { item: goal.item && queueItemName(goal.item), value: fullNumber(goal.value) });
+    return create('li', [action, detail].filter(Boolean).join(' · '));
+  };
+  byId('masteryPreviewPrevious').hidden = !replace || !before;
+  byId('masteryPreviewPrevious').open = false;
+  byId('masteryPreviewPreviousSteps').replaceChildren(...(replace ? originalQueue.map(describe) : []));
+  byId('masteryPreviewSteps').replaceChildren(...steps.map(describe));
+  byId('masteryPreviewPlan').open = true;
+  const characterId = profile?.characterId;
+  const confirm = byId('masteryPreviewConfirm');
+  confirm.disabled = invalid || after > maxQueueSteps;
+  confirm.textContent = t(replace ? '确认替换' : '确认入队');
+  byId('masteryPreviewCancel').onclick = () => dialog.close();
+  confirm.onclick = () => {
+    dialog.close();
+    if (profile?.characterId !== characterId || actionQueue.steps !== originalQueue ||
+        queuePlanKey(originalQueue) !== originalKey || !appendQueuePlan(steps, { replace })) {
+      notice.textContent = t('队列或角色已变化，请刷新后重试。');
+      notice.hidden = false;
+      return;
+    }
+    masteryView.selected.clear();
+    notice.hidden = true;
+  };
+  dialog.showModal();
+  dialog.querySelector('.mastery-preview-body').scrollTop = 0;
 }
 
 function renderMasterySkills() {
@@ -543,9 +596,20 @@ function renderMasterySkills() {
   select.value = skills.includes(current) ? current : skills[0] ?? '';
 }
 
+function renderMasteryDifficulties() {
+  const difficulty = byId('masteryDifficulty');
+  const current = difficulty.value;
+  const categories = new Map((catalog.masteryCategories ?? []).map(category => [category.id, category]));
+  difficulty.replaceChildren(new Option(t('全部'), ''), ...[...categories.values()].map(category =>
+    new Option(gameName(category), category.id)));
+  difficulty.value = categories.has(current) ? current : '';
+  return categories;
+}
+
 function renderMastery() {
   if (!catalog?.mastery || byId('masteryPage').hidden) return;
   renderMasterySkills();
+  const categories = renderMasteryDifficulties();
   const status = byId('masteryStatus');
   const table = byId('masteryTable');
   const body = byId('masteryRows');
@@ -554,26 +618,28 @@ function renderMastery() {
   status.textContent = !profile?.characterId ? t('读取角色存档后可规划精通任务。') :
     !profile.masteryTasks ? t('请重新启动计算器以读取任务进度。') : !skill ? t('当前没有可由队列执行的技能。') : '';
   status.hidden = !status.textContent;
+  byId('masteryOverview').hidden = byId('masteryList').hidden = !status.hidden;
   if (status.textContent) {
-    table.hidden = summary.hidden = true;
+    table.hidden = true;
     byId('masteryActions').hidden = byId('masteryRankControls').hidden = true;
     return;
   }
   const all = masteryRows(skill);
   const open = all.filter(row => row.plan.status !== 'complete');
-  const ready = open.filter(row => row.plan.status === 'ready');
+  const rows = masteryVisibleRows();
+  const ready = rows.filter(row => row.plan.status === 'ready');
   const manual = open.filter(row => ['manual', 'locked'].includes(row.plan.status));
   const tasks = catalog.mastery[skill].tasks;
   const earned = masteryRankInfo(skill).earned;
   const total = tasks.reduce((sum, task) => sum + task.points, 0);
-  summary.hidden = false;
   summary.textContent = t('已获 {earned} / {total} 点 · 未完成 {open} 项 · 可加入队列 {ready} 项 · 需手动或未解锁 {manual} 项', {
     earned: fullNumber(earned), total: fullNumber(total), open: fullNumber(open.length),
-    ready: fullNumber(ready.length), manual: fullNumber(manual.length)
-  }) + ' · ' + renderMasteryRanks(skill, ready.length);
-  const rows = masteryVisibleRows();
+    ready: fullNumber(open.filter(row => row.plan.status === 'ready').length), manual: fullNumber(manual.length)
+  });
+  byId('masteryRankSummary').textContent = renderMasteryRanks(skill, ready.length);
   for (const id of [...masteryView.selected]) if (!rows.some(row => row.task.id === id && row.plan.status === 'ready')) masteryView.selected.delete(id);
   table.hidden = !rows.length;
+  byId('masteryEmpty').hidden = !!rows.length;
   byId('masteryActions').hidden = !ready.length;
   const addSelected = byId('masteryAddSelected');
   addSelected.disabled = !masteryView.selected.size || queueBusy();
@@ -596,7 +662,7 @@ function renderMastery() {
       pick.append(box);
     }
     const name = create('td');
-    name.append(create('strong', row.text), create('small', masteryLabel(task.tier), 'muted'));
+    name.append(create('strong', row.text), create('small', gameName(categories.get(task.tier)) ?? masteryLabel(task.tier), 'muted'));
     const amount = plan.amount;
     const progressText = amount.xp ? t('当前 {level} 级', { level: fullNumber(amount.current) }) :
       amount.max ? fullNumber(Math.min(amount.current, amount.max)) + ' / ' + fullNumber(amount.max) : '—';
@@ -608,10 +674,11 @@ function renderMastery() {
       detail.append(create('small', parts.join(' · '), 'muted'));
     }
     if (plan.reason) detail.append(create('small', plan.reason, 'production-restriction'));
-    if (plan.status === 'ready') detail.append(queuePlanControl(plan.steps));
+    const enqueue = create('td', undefined, 'mastery-row-action');
+    if (plan.status === 'ready') enqueue.append(queuePlanControl(plan.steps));
     const rate = plan.seconds > 0 ? task.points / (plan.seconds / 3600) : null;
     tr.append(pick, name, create('td', fullNumber(task.points), 'number'), create('td', progressText, 'number'), detail,
-      create('td', rate == null ? '—' : decimals.format(rate), 'number'));
+      create('td', rate == null ? '—' : decimals.format(rate), 'number'), enqueue);
     return tr;
   }));
 }

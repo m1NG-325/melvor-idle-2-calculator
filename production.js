@@ -366,7 +366,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         held.push({ id, made: Math.max(0, generated - consumed), bank: fromBank - usedFromBank,
           supplied: Math.min(fromSupply, Math.max(0, required - consumed)) });
       }
-      if (consumed > 0) used.push({ id, quantity: consumed, currency });
+      if (required > 0) used.push({ id, quantity: consumed, required, currency });
     }
     if (state.seconds + seconds > timeLimit && !enough(timeLimit, state.seconds + seconds)) return false;
     for (const { id, made, bank, supplied, wallet } of held) {
@@ -512,10 +512,8 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       state.made.set(id, (state.made.get(id) ?? 0) - made);
       state.bank.set(id, Math.max(0, (state.bank.get(id) ?? 0) - (quantity - made)));
     }
-    // bankUsed lists what the material steps take from the bank (e.g. ore for smelting), so callers that plan
-    // several lists in a row can take it out of their running bank.
-    return { steps: state.steps, missing, shoppingTargets: [...demand.keys()], shoppingDemand: demand, targetQuantity: 0,
-      bankUsed: state.bankUsed };
+    return { steps: state.steps, missing, seconds: state.seconds, bankUsed: state.bankUsed,
+      shoppingTargets: [...demand.keys()], shoppingDemand: demand, stockTargets: useStock ? shopping : null, targetQuantity: 0 };
   }
   const targets = items ?? (target ? (preview || byQuantity ? [target] : productionFamily(index, target)) : [...index.producers]
     .filter(([, actions]) => actions.some(action => action.costs.length)).map(([id]) => id));
@@ -571,7 +569,7 @@ function compareProduction(catalog, profile, index, items, hours, useStock, eval
     (b.net ?? -Infinity) - (a.net ?? -Infinity));
 }
 
-if (typeof module !== 'undefined') module.exports = { indexProduction, planProduction, compareProduction, productionTimedQueueSteps, productionFocusValue };
+if (typeof module !== 'undefined') module.exports = { indexProduction, planProduction, compareProduction, productionTimedQueueSteps, stockAwareProductionSteps, productionFocusValue };
 
 let productionView;
 
@@ -953,7 +951,35 @@ function productionTimedQueueSteps(plan) {
 // The bank stock each plan leaves untouched, keyed by its step list, for productionQueueSteps.
 const productionBankLeft = new WeakMap();
 
-function productionQueueSteps(plan) {
+function stockAwareProductionSteps(steps, plan) {
+  if (!plan.stockTargets?.size || plan.stockTargets.size > 20) return steps;
+  const skipWhenStock = [...plan.stockTargets].map(([item, value]) => ({ item, value }));
+  const need = new Map(plan.stockTargets);
+  const owned = new Map();
+  // Work backwards from the required bank balances, accounting for later consumption and output.
+  for (let index = plan.steps.length - 1; index >= 0; index--) {
+    const step = plan.steps[index];
+    const relevant = step.output.filter(({ id }) => (need.get(id) ?? 0) > 0);
+    if (relevant.length === 1) {
+      const [{ id }] = relevant;
+      const value = Math.ceil(need.get(id) - 1e-9);
+      if (value > 0 && value <= 1000000000) owned.set(index, { type: 'owned', item: id, value });
+    }
+    for (const { id, quantity } of step.output) need.set(id, Math.max(0, (need.get(id) ?? 0) - quantity));
+    for (const { id, quantity, required, currency } of step.used) {
+      if (!currency) need.set(id, Math.max(required ?? quantity, (need.get(id) ?? 0) + quantity));
+    }
+  }
+  return steps.map(({ sourceIndex, extraOutput = 0, ...step }) => {
+    const goal = owned.get(sourceIndex);
+    const splitSource = goal && plan.steps.slice(sourceIndex + 1).some(later => later.output.some(row => row.id === goal.item));
+    if (splitSource || !goal || step.goal?.type !== 'item' || step.goal.item !== goal.item) return { ...step, skipWhenStock };
+    const value = Math.ceil(goal.value + extraOutput);
+    return { ...step, skipWhenStock, ...(value <= 1000000000 && { goal: { ...goal, value } }) };
+  });
+}
+
+function productionQueueSteps(plan, withStock = true) {
   if (!plan) return [];
   if (plan.targetQuantity == null) return productionTimedQueueSteps(plan);
   const consumedTarget = plan.steps.reduce((total, step) => total + step.used.reduce((used, row) =>
@@ -1044,7 +1070,7 @@ function productionQueueSteps(plan) {
     const goal = capGoal(index, product.id, roundUp(product.quantity + more), more, targetLeft[index]);
     passBack(step, roundUp(goal / (product.quantity / step.cycles)));
   }
-  return plan.steps.flatMap((step, index) => {
+  const rows = plan.steps.flatMap((step, index) => {
     const key = step.action?.id;
     const target = actionQueue.targets.get(key);
     const minutes = Math.ceil(step.seconds / 60);
@@ -1056,7 +1082,7 @@ function productionQueueSteps(plan) {
         remaining -= value;
         if (!value) return [];
       }
-      return [{ key, minutes: 0, goal: { type: 'item', item: id, value } }];
+      return [{ key, minutes: 0, sourceIndex: index, extraOutput: extra[index] ?? 0, goal: { type: 'item', item: id, value } }];
     }
     const output = products.find(row => row.id === plan.item);
     if (output) remaining = Math.max(0, remaining - Math.floor(output.quantity));
@@ -1064,12 +1090,13 @@ function productionQueueSteps(plan) {
       const product = products.length === 1 ? products[0] : null;
       const more = product?.quantity > 0 ? extra[index] ?? 0 : 0;
       const cycles = jointCycles[index] ?? (more > 0 ? Math.max(step.cycles, roundUp(step.cycles * (product.quantity + more) / product.quantity)) : step.cycles);
-      return [{ key, minutes: 0, goal: { type: 'recipes', value: cycles } }];
+      return [{ key, minutes: 0, sourceIndex: index, goal: { type: 'recipes', value: cycles } }];
     }
     if (!(minutes > 0) || minutes > maxQueueSteps * maxQueueMinutes) return [{ key, minutes: NaN }];
     return Array.from({ length: Math.ceil(minutes / maxQueueMinutes) }, (_, part) =>
-      ({ key, minutes: Math.min(maxQueueMinutes, minutes - part * maxQueueMinutes) }));
+      ({ key, sourceIndex: index, minutes: Math.min(maxQueueMinutes, minutes - part * maxQueueMinutes) }));
   });
+  return withStock && plan.stockTargets ? stockAwareProductionSteps(rows, plan) : rows.map(({ sourceIndex, extraOutput, ...step }) => step);
 }
 
 function renderProductionDetail(plan) {

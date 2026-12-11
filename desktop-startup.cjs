@@ -1,0 +1,85 @@
+const path = require('node:path');
+const fs = require('node:fs');
+const { createHash } = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+
+const execute = promisify(execFile);
+
+function createDesktopStartup(root, game, run = execute) {
+  const task = 'Melvor2 Calculator - ' + createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 16);
+  const powershell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const quote = value => "'" + value.replaceAll("'", "''") + "'";
+  const startup = "Start-Process -FilePath " + quote(process.execPath) + " -WorkingDirectory " + quote(root) +
+    " -ArgumentList " + quote('"' + path.join(root, 'start.cjs') + '" "' + game + '" --background --no-open') +
+    ' -WindowStyle Hidden -Wait';
+  const encoded = Buffer.from(startup, 'utf16le').toString('base64');
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$name = $env:MELVOR_STARTUP_TASK',
+    '$existing = Get-ScheduledTask -TaskName $name -TaskPath "\\" -ErrorAction SilentlyContinue',
+    "if ($env:MELVOR_STARTUP_MODE -eq 'enable') {",
+    '  $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name',
+    '  $args = "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + $env:MELVOR_STARTUP_PROGRAM',
+    '  $action = New-ScheduledTaskAction -Execute $env:MELVOR_STARTUP_POWERSHELL -Argument $args',
+    '  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user',
+    '  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited',
+    '  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew',
+    '  Register-ScheduledTask -TaskName $name -TaskPath "\\" -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null',
+    "  'enabled'",
+    "} elseif ($env:MELVOR_STARTUP_MODE -eq 'disable') {",
+    '  if ($existing) { Unregister-ScheduledTask -InputObject $existing -Confirm:$false }',
+    "  'disabled'",
+    '} elseif ($existing -and $existing.State -ne "Disabled") {',
+    "  'enabled'",
+    "} else { 'disabled' }"
+  ].join('\n');
+  return async mode => {
+    if (!['status', 'enable', 'disable'].includes(mode) || process.platform !== 'win32') return 'unavailable';
+    try {
+      const { stdout } = await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+        timeout: 15000, windowsHide: true,
+        env: { ...process.env, MELVOR_STARTUP_TASK: task, MELVOR_STARTUP_MODE: mode,
+          MELVOR_STARTUP_PROGRAM: encoded, MELVOR_STARTUP_POWERSHELL: powershell }
+      });
+      const result = stdout.trim();
+      return ['enabled', 'disabled'].includes(result) ? result : 'unavailable';
+    } catch { return 'unavailable'; }
+  };
+}
+
+async function acquireDesktopRun(root) {
+  const file = path.join(root, 'calculator-running.json');
+  const report = url => fs.writeFileSync(file, JSON.stringify({ pid: process.pid, url }));
+  for (let attempts = 0; attempts < 32; attempts++) {
+    try {
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid }), { flag: 'wx' });
+      const release = () => {
+        try {
+          if (JSON.parse(fs.readFileSync(file, 'utf8')).pid === process.pid) fs.unlinkSync(file);
+        } catch { /* Closed or no longer owned. */ }
+      };
+      process.once('exit', release);
+      return { report, release };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    let raw, existing;
+    try { raw = fs.readFileSync(file, 'utf8'); existing = JSON.parse(raw); } catch { /* Startup may be writing the record. */ }
+    if (Number.isSafeInteger(existing?.pid) && existing.pid > 0) {
+      try {
+        process.kill(existing.pid, 0);
+        if (/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/$/.test(existing.url ?? '')) return { existing: existing.url };
+      } catch (error) {
+        if (error.code === 'ESRCH') {
+          try { if (fs.readFileSync(file, 'utf8') === raw) fs.unlinkSync(file); } catch { /* Another launch retried first. */ }
+          continue;
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error('another-calculator-starting');
+}
+
+module.exports = { createDesktopStartup, acquireDesktopRun };

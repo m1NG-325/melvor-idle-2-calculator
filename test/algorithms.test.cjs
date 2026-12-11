@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { rank, actionModifiers, projectHourlyProduction, productionCycle } = require('../rank.js');
-const { indexProduction, planProduction, compareProduction, productionTimedQueueSteps } = require('../production.js');
+const { indexProduction, planProduction, compareProduction, productionTimedQueueSteps, stockAwareProductionSteps } = require('../production.js');
 const { suggestionMatches } = require('../choices.js');
 const { combatFoodProjection, combatSupplyEstimate, combatAttackAverage, estimateCombatEffects } = require('../combat-model.js');
 const { estimateCombat, measuredCombatRate, combatExperiencePlan, forecastCombatExperience, combineDungeonSupply } = require('../combat.js');
@@ -859,7 +859,9 @@ test('ready shop upgrades exclude locked and uncertain purchases before tallying
   ] };
   const character = { ...profile, shopShowLocked: true, levels: { Mining: 10 },
     ranks: { Mining: ['Miner'] }, purchases: { bought: 1 }, questProgress: {} };
-  const list = calculateShoppingList(shop, items, new Set(['group']), character, 'all', 'both', 'zh', undefined, true);
+  const list = calculateShoppingList(shop, items, new Set(['group']), character, 'ready', 'both');
+  const visible = calculateShoppingList(shop, items, new Set(['group']), character, 'visible', 'both');
+  assert(visible.purchases.some(({ upgrade }) => upgrade.id === 'overLevel'));
   assert.deepEqual(list.purchases.map(({ upgrade }) => upgrade.id), ['ready']);
   assert.equal(list.resources[0].total, 12);
   assert.equal(list.resources[0].shortage, 2);
@@ -1082,6 +1084,37 @@ test('a locked target has its own conditional chain and external costs without r
   assert.equal(limited.quantity, 1);
   assert.equal(limited.seconds, 720);
   assert.ok(limited.steps.at(-1).restrictions.some(r => r.type === 'time'));
+});
+
+test('a shared materials plan spends the same starting ore only once', () => {
+  const second = { ...recipe, id: 'Crafting:Plate', rewards: [['plate', 1, 1]] };
+  const data = catalog([recipe, second]);
+  data.items = { ...items, plate: { price: 40 } };
+  const plan = planProduction(data, profile, indexProduction(data), null, 0, true, productionCycle,
+    { shopping: new Map([['bar', 2], ['plate', 2]]) });
+  assert.equal(plan.bankUsed.get('ore'), 10);
+  assert.deepEqual(plan.steps.map(step => step.action.id), [recipe.id]);
+  assert.deepEqual(plan.missing, ['plate']);
+});
+
+test('stock-aware production stages use the live balance needed by later recipes', () => {
+  const plan = {
+    stockTargets: new Map([['bar', 5]]),
+    steps: [
+      { output: [{ id: 'ore', quantity: 9 }], used: [] },
+      { output: [{ id: 'bar', quantity: 3 }], used: [{ id: 'ore', quantity: 9, required: 10 }] }
+    ]
+  };
+  const rows = plan.steps.map(({ output: [{ id }] }, sourceIndex) => ({
+    key: id, sourceIndex, minutes: 0, goal: { type: 'item', item: id, value: 3 }
+  }));
+  const steps = stockAwareProductionSteps(rows, plan);
+  assert.deepEqual(steps.map(step => step.goal), [
+    { type: 'owned', item: 'ore', value: 10 }, { type: 'owned', item: 'bar', value: 5 }
+  ]);
+  assert.deepEqual(steps.map(step => step.skipWhenStock), [
+    [{ item: 'bar', value: 5 }], [{ item: 'bar', value: 5 }]
+  ]);
 });
 
 test('food in a skill food slot adds its bonus to that skill only while the bank has some', () => {

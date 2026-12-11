@@ -611,7 +611,7 @@ function makeCatalog(data) {
       })),
       ranks: objects.MasteryGuildRank.filter(rank => rankIds.has(rank.Id))
         .sort((a, b) => a.PointPercentRequired - b.PointPercentRequired)
-        .map(rank => ({ id: rank.Id, percent: rank.PointPercentRequired })),
+        .map(rank => ({ id: rank.Id, name: rank.DisplayName, percent: rank.PointPercentRequired })),
       bonuses: objects.MasteryGuildBonus.filter(bonus => bonusIds.has(bonus.Id) &&
         bonus.Requirements.length === 1 && bonus.Requirements[0].Type === 'MelvorBase:MasteryGuildRank')
         .map(bonus => ({
@@ -623,6 +623,9 @@ function makeCatalog(data) {
   const mastery = Object.fromEntries(Object.keys(XP_SKILLS).flatMap(skill => {
     const guild = data.EntityConfig['MelvorBase:' + skill];
     return guild?.MasteryGuildTasks ? [[skill, masteryDescription(guild)]] : [];
+  }));
+  const masteryCategories = objects.MasteryGuildCategory.map(category => ({
+    id: category.Id, name: category.DisplayName
   }));
   const combatSlots = Object.fromEntries([...(objects.EquipmentSlot ?? []), ...(objects.ToolbeltSlot ?? []), ...(objects.PrayerSlot ?? [])]
     .map(slot => [slot.Id, { name: slot.DisplayName }]));
@@ -801,7 +804,7 @@ function makeCatalog(data) {
   }
   return { items, actions, itemUpgrades, productionPurchases, ...makeItemDetails(data), ...makeCombatTargets(data, items, combatAttacks), combatSlots, combatSpells, combatSupplies, combatModel, statisticSubjects, skillToolSlots, skillShop,
     skills: SKILLS, xpActions, xpSkills: XP_SKILLS, xpSkillData, actionCategoryOrder, shopModifiers, astrologyModifiers,
-    petModifiers, equipmentSets, mastery, bonfires, sacrificialAnvil, astralOfferings, questGuide: makeQuestGuide(data) };
+    petModifiers, equipmentSets, mastery, masteryCategories, bonfires, sacrificialAnvil, astralOfferings, questGuide: makeQuestGuide(data) };
 }
 
 module.exports = { makeCatalog };

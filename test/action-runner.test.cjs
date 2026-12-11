@@ -446,3 +446,35 @@ test('the managed runtime is staged with the first-party assembly without changi
     }
   }
 });
+
+test('queue stock conditions are validated, carried to the bridge and skip without a busy loop', async () => {
+  const sent = [];
+  const runner = createActionRunner({
+    connect: async () => {},
+    send: async (op, data) => { sent.push({ op, data }); return 'skipped-stock'; }
+  }, targets, { items: { Ore: {}, Bars: {} } });
+  const skipWhenStock = [{ item: 'Ore', value: 100 }, { item: 'Bars', value: 5 }];
+  assert.throws(() => runner.start([{ ...steps[0], skipWhenStock: [{ item: 'Unknown', value: 1 }] }], 'Player', true), /invalid-queue/);
+  runner.start(steps.map(step => ({ ...step, skipWhenStock })), 'Player', true);
+  await turn();
+  assert.equal(runner.status().state, 'completed');
+  assert.deepEqual(sent.map(({ op, data }) => [op, data.skipWhenStock]), [['start', skipWhenStock], ['start', skipWhenStock]]);
+  assert.deepEqual(runner.status().history.map(({ step, reason }) => [step, reason]), [[1, 'skipped-stock'], [2, 'skipped-stock']]);
+});
+
+test('resume checks live stock again and retains the earlier interruption in history', async () => {
+  let current = 'materials';
+  const runner = createActionRunner({
+    connect: async () => {},
+    send: async () => current
+  }, targets, { items: { Ore: {} } });
+  const skipWhenStock = [{ item: 'Ore', value: 50 }];
+  runner.start([{ ...steps[0], skipWhenStock }], 'Player', false);
+  await turn();
+  assert.equal(runner.status().state, 'materials');
+  current = 'skipped-stock';
+  runner.resume(runner.status().resumeId);
+  await turn();
+  assert.equal(runner.status().state, 'completed');
+  assert.deepEqual(runner.status().history.map(row => row.reason), ['materials', 'skipped-stock']);
+});

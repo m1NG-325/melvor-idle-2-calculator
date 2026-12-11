@@ -108,7 +108,7 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
     const translated = displayText(alternate);
     const names = {};
     if (hasChinese(original)) {
-      names.zh = translated && !hasChinese(translated) ? chineseLabel(translated, original) : original;
+      names.zh = translated && !hasChinese(translated) ? chineseLabel(translated, original) : corrections[original] ?? original;
       names.en = translated && !hasChinese(translated) ? translated : humanize(id);
     } else {
       names.en = original;
@@ -161,6 +161,13 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   const alternateNames = new Map(['ShopPurchase', 'Dungeon', 'SlayerMaster', 'Quest', 'MasteryGuildRank'].flatMap(type =>
     (alternate?.Objects?.[type] ?? []).map(entry => [entry.Id, entry.DisplayName])
   ));
+  const otherCategories = new Map(alternatives.catalog?.masteryCategories.map(category => [category.id, category.name]));
+  for (const category of catalog.masteryCategories ?? []) {
+    category.names = label(category.name, otherCategories.get(category.id), category.id);
+  }
+  for (const { ranks } of Object.values(catalog.mastery ?? {})) {
+    for (const rank of ranks) rank.names = label(rank.name, alternateNames.get(rank.id), rank.id);
+  }
   for (const upgrade of [...shop.upgrades, ...shop.referenceUpgrades]) {
     const other = otherUpgrades.get(upgrade.id);
     upgrade.names = label(upgrade.name, other?.name, upgrade.id);

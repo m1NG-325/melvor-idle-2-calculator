@@ -10,6 +10,10 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   let restartTask;
   let checkpoint;
   let activePlan;
+  let history = [];
+  function record({ step, round, stepKey }, reason) {
+    history = [...history.slice(-11), { step, round, stepKey, reason }];
+  }
   let status = { state: 'idle', skills: directQueueSkills };
   function storeCheckpoint(value) {
     checkpoint = value;
@@ -47,6 +51,19 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             (type === 'recipes' && !definition.crafting) || (itemGoal && !items?.includes(item))) throw new Error('invalid-queue');
         goal = itemGoal ? { type, value, item } : { type, value };
       }
+      let skipWhenStock;
+      if (step.skipWhenStock != null) {
+        if (!Array.isArray(step.skipWhenStock) || !step.skipWhenStock.length || step.skipWhenStock.length > 20) {
+          throw new Error('invalid-queue');
+        }
+        skipWhenStock = step.skipWhenStock.map(entry => {
+          if (typeof entry?.item !== 'string' || !Object.hasOwn(items, entry.item) ||
+              !Number.isSafeInteger(entry.value) || entry.value < 1 || entry.value > 1000000000) {
+            throw new Error('invalid-queue');
+          }
+          return { item: entry.item, value: entry.value };
+        });
+      }
       const { skill, target, path } = definition;
       let loadout;
       if (step.loadout != null) {
@@ -66,7 +83,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         });
       }
       return { key: definition.key ?? step.key, skill, target, ...(path && { path }), minutes: step.minutes,
-        ...(goal && { goal }), ...(loadout?.length && { loadout }) };
+        ...(goal && { goal }), ...(loadout?.length && { loadout }), ...(skipWhenStock && { skipWhenStock }) };
     });
   }
 
@@ -81,6 +98,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         checkpoint = { ...saved, steps, step };
         setStatus('resume-available', { step: saved.index + 1, totalSteps: steps.length, round: saved.round,
           stepKey: step.key, resumeId: saved.id });
+        if (Array.isArray(saved.history)) history = saved.history.slice(-12);
       }
     }
   } catch { report('queue_checkpoint_invalid', {}); }
@@ -125,7 +143,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           }
         }
         function saveProgress() {
-          const value = { id: checkpointId, steps, character, characterId, repeat, index, round, step, ranStep, ...timing() };
+          const value = { id: checkpointId, steps, character, characterId, repeat, index, round, step, ranStep, history, ...timing() };
           if (latestProgress?.current !== undefined && ['item', 'spent', 'recipes'].includes(step.goal?.type)) {
             const remaining = Math.max(1, (latestProgress.target ?? step.goal.value) - latestProgress.current);
             value.step = { ...step, goal: { ...step.goal, value: remaining } };
@@ -138,6 +156,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           lastCheckpointAt = now();
         }
         function interrupted(state) {
+          record(runStep, state);
           saveProgress();
           setStatus(state, { ...runStep, ...timing(), resumeId: checkpointId });
         }
@@ -147,7 +166,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           while (true) {
             signal.throwIfAborted();
             if (characterDeadline !== undefined && now() >= characterDeadline) {
-              setStatus('character-timeout', { step: stepNumber });
+              interrupted('character-timeout');
               return;
             }
             mayOwnAction = true;
@@ -159,11 +178,13 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               break;
             }
             mayOwnAction = false;
-            if (result === 'completed') break;
+            if (result === 'completed' || result === 'skipped-stock') {
+              record(runStep, result === 'skipped-stock' || step.goal?.type === 'owned' ? 'skipped-stock' : 'goal-already-met');
+              break;
+            }
             setStatus(result, runStep);
             if (!['character-required', 'character-loading', 'character-mismatch', 'paused'].includes(result)) {
-              if (['materials', 'locked', 'hunting-trap', 'action-in-use',
-                'loadout-unavailable', 'loadout-locked', 'loadout-missing', 'loadout-failed'].includes(result)) interrupted(result);
+              interrupted(result);
               return;
             }
             if (result === 'paused') {
@@ -209,9 +230,11 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               continue;
             }
             if (['completed', 'action-changed', 'goal-timeout', 'goal-product-unavailable'].includes(next)) mayOwnAction = false;
-            if (next === 'completed') break;
-            if (['action-changed', 'goal-timeout', 'goal-product-unavailable', 'game-error'].includes(next)) interrupted(next);
-            else setStatus(next, runStep);
+            if (next === 'completed') {
+              record(runStep, step.goal ? 'goal-met' : 'time-complete');
+              break;
+            }
+            interrupted(next);
             return;
           }
         } catch (error) {
@@ -232,6 +255,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             }
           }
           if (signal.aborted) {
+            record(runStep, status.state === 'cancel-unconfirmed' ? 'cancel-unconfirmed' : 'cancelled');
             saveProgress();
             setStatus(status.state === 'cancel-unconfirmed' ? 'cancel-unconfirmed' : 'cancelled',
               { ...runStep, resumeId: checkpointId });
@@ -246,10 +270,13 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   }
 
   function launch(steps, character, repeat, characterId, saveHash, resume, restartGame = false) {
-    if (!resume) storeCheckpoint({ id: randomUUID(), steps, character, characterId, repeat,
-      index: 0, round: 1, step: steps[0], ranStep: false, ...(!resolveCharacter && { saveHash }) });
+    if (!resume) {
+      history = [];
+      storeCheckpoint({ id: randomUUID(), steps, character, characterId, repeat,
+        index: 0, round: 1, step: steps[0], ranStep: false, ...(!resolveCharacter && { saveHash }) });
+    }
     controller = new AbortController();
-    activePlan = steps.map(({ key, minutes, goal, loadout }) => ({ key, minutes, goal, loadout }));
+    activePlan = steps.map(({ key, minutes, goal, loadout, skipWhenStock }) => ({ key, minutes, goal, loadout, skipWhenStock }));
     const { signal } = controller;
     queueTask = run(steps, character, characterId, saveHash, repeat === true, signal, resume, restartGame).catch(error => {
       const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
@@ -264,9 +291,11 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   }
 
   return {
-    status: (includePlan = false) => restartTask ? { state: 'restarting', skills: directQueueSkills } :
-      !controller && checkpoint ? { ...status, resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId } :
-        includePlan && activePlan ? { ...status, plan: activePlan } : status,
+    status: (includePlan = false) => restartTask ? { state: 'restarting', skills: directQueueSkills } : {
+      ...status, ...(history.length && { history }),
+      ...(!controller && checkpoint && { resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId }),
+      ...(includePlan && activePlan && { plan: activePlan })
+    },
     active: () => Boolean(controller || restartTask),
     restart: typeof bridge.restart === 'function' ? () => {
       if (restartTask) throw new Error('busy');

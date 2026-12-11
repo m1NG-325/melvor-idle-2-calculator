@@ -1,4 +1,6 @@
 {
   "Grain": "谷物",
+  "Prime Woodcutter": "首席木匠",
+  "首席木匠首席": "首席木匠",
   "{Value:+0.##%;-#.##%} Product Quantity for Category: {LocalContext.Category.DisplayName} in {LocalContext.Component.Entity.DisplayName}": "{Value:+0.##%;-#.##%} {LocalContext.Component.Entity.DisplayName}中{LocalContext.Category.DisplayName}的产出数量"
 }

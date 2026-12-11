@@ -67,11 +67,6 @@
           <path d="M7.5 5.5H11v13H7.5M11 12h5.5"/>
         </svg><span>连锁产线</span>
       </a>
-      <a id="masteryLink" href="#mastery">
-        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8-4.3-4.1 5.9-.9Z"/>
-        </svg><span>精通任务</span>
-      </a>
       <a id="combatLink" href="#combat">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="m4 20 5-5m-3-1 4 4m-2-3L19 4l2-1-1 5-9 9M20 20l-5-5m3-1-4 4M9 12 4 7 3 3l4 1 5 5"/>
@@ -86,6 +81,11 @@
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="M5 10v10h14V10M3 8l2-4h14l2 4v2a3 3 0 0 1-4.5 0 3 3 0 0 1-4.5 0 3 3 0 0 1-4.5 0A3 3 0 0 1 3 10V8Zm7 12v-5h4v5"/>
         </svg><span>商店升级</span>
+      </a>
+      <a id="masteryLink" href="#mastery">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8-4.3-4.1 5.9-.9Z"/>
+        </svg><span>精通任务</span>
       </a>
       <a id="questsLink" href="#quests">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -145,6 +145,8 @@
           <label>电脑名称<input id="desktopRemoteName" maxlength="40" placeholder="例如：家里的电脑"></label>
           <button id="desktopRemoteToggle" type="button">开启远程控制</button>
           <p id="desktopRemoteState" class="muted" role="status"></p>
+          <button id="desktopRemoteStartup" type="button">随 Windows 登录启动后台助手</button>
+          <p id="desktopRemoteStartupState" class="muted" role="status"></p>
           <div id="desktopSavedComputers" hidden>
             <strong data-i18n>已保存的电脑</strong>
             <ul id="desktopComputerList"></ul>
@@ -304,7 +306,6 @@
       <section class="panel">
         <div class="inputs">
           <label>地点分类<select id="combatLocationFilter"></select></label>
-          <label class="check"><input id="combatIncludeQuestLocations" type="checkbox">包括任务地点</label>
           <label>战斗目标<select id="combatTarget" required></select></label>
           <label id="combatAreaField" hidden>战斗地点<select id="combatAreaChoice"></select></label>
           <label>击杀速度来源<select id="combatRateMode"><option value="observed">从存档计算</option><option value="manual">手动输入</option></select></label>
@@ -313,6 +314,7 @@
           <label>离线上限（小时）<input id="combatCap" type="number" required min="0" max="720" step="any" value="24"></label>
           <label class="check"><input id="combatCollect" type="checkbox" checked>收取战利品</label>
           <label class="check"><input id="combatSell" type="checkbox" checked>出售战利品</label>
+          <label class="check"><input id="combatIncludeQuestLocations" type="checkbox">包括任务地点</label>
         </div>
         <p class="status muted"><span id="combatArea"></span></p>
         <p id="combatRecommendation" class="status muted" role="status"></p>
@@ -347,6 +349,21 @@
         </dialog>
       </section>
     </form>
+    <details id="combatCompare" class="panel">
+      <summary>手动配装对比</summary>
+      <p class="muted">使用相同目标和时长，按配装自动估算补给</p>
+      <div class="inputs">
+        <label>更换栏位<select id="combatCompareSlot"></select></label>
+        <label>替换装备<select id="combatCompareItem"></select></label>
+        <label>攻击姿态<select id="combatCompareStance"></select></label>
+        <label>食物<select id="combatCompareFood"></select></label>
+      </div>
+      <p id="combatCompareStatus" class="muted status"></p>
+      <div class="scroll"><table id="combatCompareTable" hidden>
+        <thead><tr><th>指标</th><th>当前配装</th><th>对比配装</th></tr></thead>
+        <tbody id="combatCompareRows"></tbody>
+      </table></div>
+    </details>
     <section class="panel" id="combatResult" hidden>
       <h2>预计战斗收益</h2>
       <div class="metrics" id="combatMetrics"></div>
@@ -492,7 +509,7 @@
     <section class="panel" aria-labelledby="shopCategoriesTitle">
       <h2 id="shopCategoriesTitle">商店类别</h2>
       <div class="inputs">
-        <label>统计范围<select id="shopScope"><option value="visible">当前显示</option><option value="all">全部已知（含隐藏）</option><option value="reference">未上架数据（参考）</option></select></label>
+        <label>统计范围<select id="shopScope"><option value="visible">当前显示</option><option value="ready">已解锁且等级达标</option><option value="all">全部已知（含隐藏）</option><option value="reference">未上架数据（参考）</option></select></label>
         <label>购买状态<select id="shopPurchaseFilter"><option value="pending">仅未购买</option><option value="both">显示已购买和未购买</option><option value="purchased">仅已购买</option></select></label>
         <div class="category-actions">
           <label class="check"><input id="shopSelectAll" type="checkbox">全选类别</label>
@@ -509,7 +526,8 @@
         <label>搜索资源或升级<input id="shopSearch" type="search" placeholder="例如铁锭、仓库、斧头"></label>
         <label>排列方式<select id="shopLayout"><option value="resource">按资源</option><option value="purchase">按购买项目</option></select></label>
         <label class="check"><input id="shopShortages" type="checkbox">只看有缺口</label>
-        <label class="check"><input id="shopUpgradesReady" type="checkbox" disabled>只看已解锁且等级达标</label>
+        <label class="check"><input id="shopQueueableOnly" type="checkbox" disabled>只看可加入行动列队</label>
+        <button id="shopSelectVisibleRows" type="button" disabled>全选当前结果</button>
         <button id="shopToQueue" type="button" disabled>将所选材料加入行动列队</button>
       </div>
       <p id="shopQueueStatus" class="muted" role="status"></p>
@@ -547,9 +565,10 @@
   </div>
   <div id="masteryPage" hidden>
     <h1>精通任务</h1>
-    <section class="panel">
-      <div class="inputs">
+    <section class="panel mastery-overview">
+      <div class="inputs mastery-filters">
         <label>技能<select id="masterySkill"></select></label>
+        <label>难度<select id="masteryDifficulty"><option value="">全部</option></select></label>
         <label>排序<select id="masterySort">
           <option value="rate">每小时精通点数</option>
           <option value="time">耗时最短</option>
@@ -557,26 +576,52 @@
         </select></label>
         <label class="check"><input id="masteryShowManual" type="checkbox">显示需手动完成的任务</label>
       </div>
-      <p class="muted">每项任务按当前存档和仓库单独规划。缺少的材料会按连锁产线补齐，并多备约 5%。按数量估算的步骤多留 3% 余量。</p>
       <p class="status muted" role="status" id="masteryStatus">读取角色存档后可规划精通任务。</p>
-      <p class="status" id="masterySummary" hidden></p>
-      <div class="inputs" id="masteryRankControls" hidden>
-        <label>目标等级<select id="masteryRankTarget"></select></label>
-        <button id="masterySelectRank" type="button">选择达到该等级的任务</button>
+      <div class="mastery-rank-panel" id="masteryOverview" hidden>
+        <p id="masteryRankSummary"></p>
+        <p id="masterySummary" class="muted"></p>
+        <div class="inputs" id="masteryRankControls" hidden>
+          <label>目标等级<select id="masteryRankTarget"></select></label>
+          <button id="masterySelectRank" type="button">选择达到该等级的任务</button>
+        </div>
       </div>
-      <div class="inputs" id="masteryActions" hidden>
-        <button id="masteryAddSelected" type="button" disabled>将所选任务加入行动列队</button>
+      <dialog id="masteryQueuePreview" class="supply-picker" aria-labelledby="masteryPreviewTitle" aria-describedby="masteryPreviewQueue">
+        <header class="theme-heading mastery-preview-heading">
+          <h2 id="masteryPreviewTitle">精通任务入队预览</h2>
+        </header>
+        <div class="mastery-preview-body">
+          <p id="masteryPreviewQueue" class="mastery-preview-effect"></p>
+          <p id="masteryPreviewSummary" class="muted"></p>
+          <ul id="masteryPreviewTasks"></ul>
+          <details id="masteryPreviewPrevious" hidden>
+            <summary>当前队列步骤</summary>
+            <ol id="masteryPreviewPreviousSteps"></ol>
+          </details>
+          <details id="masteryPreviewPlan" open>
+            <summary>将加入的步骤</summary>
+            <ol id="masteryPreviewSteps"></ol>
+          </details>
+        </div>
+        <div class="inputs mastery-preview-actions">
+          <button type="button" id="masteryPreviewCancel" autofocus>取消</button>
+          <button type="button" id="masteryPreviewConfirm" class="primary">确认入队</button>
+        </div>
+      </dialog>
+      <p class="status muted" id="masteryQueueNote" hidden></p>
+    </section>
+    <section class="panel" id="masteryList" hidden>
+      <div class="inputs mastery-selection" id="masteryActions" hidden>
         <button id="masterySelectReady" type="button">全选可加入的任务</button>
         <button id="masteryClearSelection" type="button">清除选择</button>
         <label class="check"><input id="masteryReplaceQueue" type="checkbox">替换当前行动列队</label>
+        <button id="masteryAddSelected" class="primary" type="button" disabled>将所选任务加入行动列队</button>
       </div>
-      <p class="status muted" id="masteryQueueNote" hidden></p>
-    </section>
-    <section class="panel">
+      <p class="status muted" role="status" id="masteryEmpty" hidden>没有符合筛选条件的未完成任务。</p>
       <div class="scroll" id="masteryTable" hidden><table class="mastery-table">
-        <thead><tr><th><span class="sr-only">选择</span></th><th>精通任务名称</th><th class="number">点数</th><th class="number">进度</th><th>执行方案</th><th class="number">点数／小时</th></tr></thead>
+        <thead><tr><th><span class="sr-only">选择</span></th><th>精通任务名称</th><th class="number">点数</th><th class="number">进度</th><th>执行方案</th><th class="number">点数／小时</th><th><span class="sr-only">加入行动列队</span></th></tr></thead>
         <tbody id="masteryRows"></tbody>
       </table></div>
+      <p class="status muted mastery-plan-note">每项任务按当前存档和仓库单独规划。缺少的材料会按连锁产线补齐，并多备约 5%。按数量估算的步骤多留 3% 余量。</p>
     </section>
   </div>
   <div id="questsPage" hidden>
@@ -640,6 +685,12 @@
             <label id="queueEditMinutesField"><span id="queueEditMinutesLabel">挂机时长（分钟）</span>
               <input id="queueEditMinutes" type="number" min="1" max="1440" step="1" required></label>
           </div>
+          <details id="queueEditStock" class="production-time-details">
+            <summary>库存跳过条件</summary>
+            <div id="queueEditStockRows" class="inputs"></div>
+            <button type="button" id="queueEditStockAdd">添加库存条件</button>
+            <p class="muted">所有指定物品达标时跳过这一步</p>
+          </details>
           <div id="queueEditLoadout" hidden>
             <p class="muted">每步开始时应用。未指定的栏位保持当前状态。</p>
             <div id="queueEditToolSlots" class="inputs"></div>
@@ -654,10 +705,13 @@
       <section id="queuePreflight" class="queue-preflight" aria-labelledby="queuePreflightTitle" hidden>
         <strong id="queuePreflightTitle">开工检查</strong>
         <p id="queuePreflightResult" class="muted"></p>
-        <ul id="queuePreflightIssues"></ul>
+        <div hidden><strong>预计会中断</strong><ul id="queuePreflightIssues"></ul></div>
+        <div hidden><strong>预计跳过</strong><ul id="queuePreflightSkipped"></ul></div>
+        <div hidden><strong>条件待确认</strong><ul id="queuePreflightUncertain"></ul></div>
       </section>
       <p id="queueWebNote" class="muted" hidden>网页版可保存计划，执行队列请使用 Windows 桌面版。</p>
       <p id="queueWebRemoteStatus" class="muted" role="status" hidden></p>
+      <p id="queueCompatibility" class="muted" role="status" hidden></p>
       <p id="queueBridgeUnavailable" class="muted" hidden>无法使用直接挂机，请检查工具安装并重新打开工具。</p>
       <div id="queueNative" hidden>
         <div class="inputs">
@@ -673,6 +727,10 @@
         <p id="queueRoundTimingText" class="muted"></p>
         <progress id="queueRoundProgress" max="1" aria-describedby="queueRoundTimingText"></progress>
       </div>
+      <details id="queueRunHistory" class="production-time-details" hidden>
+        <summary>最近执行记录</summary>
+        <ol id="queueRunHistoryRows"></ol>
+      </details>
       <input id="queueDraft" type="hidden" value="[]">
       <input id="queueLibrary" type="hidden">
     </section>

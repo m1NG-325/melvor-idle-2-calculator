@@ -8,6 +8,9 @@ let queueCommandPending = false;
 let queueCommandVersion = 0;
 let queueStatusPending = false;
 let queueStatusStale = false;
+const validQueueStock = rows => rows == null || Array.isArray(rows) && rows.length > 0 && rows.length <= 20 &&
+  rows.every(row => typeof row?.item === 'string' && Object.hasOwn(catalog.items, row.item) &&
+    Number.isSafeInteger(row.value) && row.value >= 1 && row.value <= 1000000000);
 const validQueueMinutes = value => Number.isInteger(value) && value >= 0 && value <= maxQueueMinutes;
 const queueItemName = id => gameName(catalog.items[id]) ?? t('未知物品');
 const queueToolSlotName = id => gameName(catalog.combatSlots?.[id]) ?? t('工具栏位');
@@ -128,7 +131,10 @@ function queueForecast(steps, character, catalogue, targets) {
   const actor = character && { ...character, stock: { ...character.stock }, currencies: { ...character.currencies },
     levels: { ...character.levels }, skillXp: { ...character.skillXp }, keep: [] };
   let canProjectStock = Boolean(actor?.characterId);
-  return steps.map(({ key, minutes, goal }) => {
+  return steps.map(({ key, minutes, goal, skipWhenStock }) => {
+    if (canProjectStock && skipWhenStock?.every(({ item, value }) => (actor.stock[item] ?? 0) >= value)) {
+      return { seconds: 0, skipped: true, reason: '库存达标，跳过' };
+    }
     const limit = minutes > 0 ? minutes * 60 : null;
     const target = targets.get(key);
     const fallback = !goal && limit !== null ? { seconds: limit, uncertain: true } :
@@ -153,7 +159,7 @@ function queueForecast(steps, character, catalogue, targets) {
     const xpGoal = goal?.type === 'level' && xpGoalProgress(actor.levels[skill], actor.skillXp[skill], goal.value);
     const needed = goal?.type === 'owned' ? Math.max(0, goal.value - stock) : goal?.type === 'remaining' ?
       Math.max(0, stock - goal.value) : goal?.type === 'level' ? xpGoal?.remaining : goal?.value;
-    if (needed === 0) return { seconds: 0 };
+    if (needed === 0) return { seconds: 0, skipped: true, reason: '开始前已达标' };
     const model = productionCycle(action, actor, catalogue);
     if (!model?.durationForCycles) {
       canProjectStock = false;
@@ -268,10 +274,12 @@ function selectSavedQueue(queue) {
   renderActionQueue();
 }
 
-function appendQueuePlan(steps) {
-  if (queueBusy() || !steps.length || actionQueue.steps.length + steps.length > maxQueueSteps ||
+function appendQueuePlan(steps, { replace = false } = {}) {
+  const previousCount = replace ? 0 : actionQueue.steps.length;
+  if (queueBusy() || !steps.length || previousCount + steps.length > maxQueueSteps ||
       !steps.every(validQueueStep)) return false;
-  actionQueue.steps.push(...steps);
+  if (replace) actionQueue.steps.splice(0, actionQueue.steps.length, ...steps);
+  else actionQueue.steps.push(...steps);
   saveActionQueue();
   renderActionQueue();
   byId('queueLink').click();
@@ -297,7 +305,8 @@ const queueBusy = () => ['connecting', 'switching', 'running', 'paused', 'reconn
 function queueCanRun(step) {
   const target = actionQueue.targets.get(step.key);
   // The game checks unlocks at the start of each step, after earlier steps may have met them.
-  return validQueueStep(step) && profile?.characterId && !profile.unverified && actionQueue.status.skills?.includes(target?.skill);
+  return actionQueue.status.compatibility !== 'incompatible' && validQueueStock(step.skipWhenStock) &&
+    validQueueStep(step) && profile?.characterId && !profile.unverified && actionQueue.status.skills?.includes(target?.skill);
 }
 
 function selectedQueueTarget() {
@@ -359,9 +368,9 @@ function queueUpgradeState(character) {
 }
 
 function queuePlanKey(steps) {
-  return JSON.stringify(steps.map(({ key, minutes, goal, loadout }) => [
+  return JSON.stringify(steps.map(({ key, minutes, goal, loadout, skipWhenStock }) => [
     key, minutes, goal ? [goal.type, goal.value, goal.item] : null,
-    (loadout ?? []).map(({ slot, item }) => [slot, item])
+    (loadout ?? []).map(({ slot, item }) => [slot, item]), skipWhenStock ?? []
   ]));
 }
 
@@ -460,19 +469,31 @@ function updateQueueTotal() {
   const matchesRun = runSteps === steps || queuePlanKey(runSteps) === queuePlanKey(steps);
   renderQueueRoundTiming(runSteps, matchesRun);
   const round = matchesRun && actionQueue.roundForecast;
-  const warnings = forecast.flatMap((estimate, index) => estimate.blocked ? [create('li', t('第 {step} 步：{detail}', {
-    step: index + 1,
-    detail: [t(estimate.reason), estimate.detail, ...(estimate.missing ?? []).map(input => {
-      const name = input.currency ? shopCurrencyName(input.id) : gameName(catalog.items[input.id]) ?? input.id;
-      return input.missing ? name + ' × ' + fullNumber(input.missing) : name;
-    })].filter(Boolean).join(' · ')
-  }))] : []);
-  const preflight = byId('queuePreflight');
-  preflight.hidden = !steps.length || !profile?.characterId;
-  byId('queuePreflightIssues').replaceChildren(...warnings);
-  byId('queuePreflightResult').textContent = t(warnings.length ? '以下步骤预计会中断：' :
-    forecast.some(estimate => estimate.reason || estimate.uncertain) ? '部分步骤暂无法确认，请检查游戏内条件。' :
-      '按当前存档，未发现会中断的步骤。');
+  const groups = [
+    ['queuePreflightIssues', '预计会中断', estimate => estimate.blocked],
+    ['queuePreflightSkipped', '预计跳过', estimate => estimate.skipped],
+    ['queuePreflightUncertain', '条件待确认', estimate => !estimate.blocked && !estimate.skipped &&
+      (estimate.uncertain || Boolean(estimate.reason && estimate.reason !== '无时限'))]
+  ];
+  let displayed = false;
+  for (const [id, heading, accepts] of groups) {
+    const list = byId(id);
+    const rows = forecast.flatMap((estimate, index) => accepts(estimate) ? [create('li', t('第 {step} 步：{detail}', {
+      step: index + 1,
+      detail: [estimate.reason && t(estimate.reason), estimate.detail, ...(estimate.missing ?? []).map(input => {
+        const name = input.currency ? shopCurrencyName(input.id) : gameName(catalog.items[input.id]) ?? input.id;
+        return input.missing ? name + ' × ' + fullNumber(input.missing) : name;
+      })].filter(Boolean).join(' · ') || t('暂无法估算')
+    }))] : []);
+    list.parentElement.hidden = !rows.length;
+    list.parentElement.querySelector('strong').textContent = t(heading);
+    list.replaceChildren(...rows);
+    displayed ||= Boolean(rows.length);
+  }
+  byId('queuePreflight').hidden = !steps.length || !profile?.characterId;
+  const result = byId('queuePreflightResult');
+  result.hidden = displayed;
+  result.textContent = t('按当前存档，未发现会中断的步骤。');
   for (const row of byId('queueSteps').rows) {
     const index = Number(row.dataset.queueIndex);
     const estimate = forecast[index];
@@ -571,6 +592,25 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
   return messagesShown.filter(Boolean).join(' · ');
 }
 
+function renderQueueHistory(history) {
+  const panel = byId('queueRunHistory');
+  panel.hidden = !history?.length;
+  const list = byId('queueRunHistoryRows');
+  const signature = JSON.stringify([uiLanguage, actionQueue.targets.size, history ?? []]);
+  if (list.dataset.history === signature) return;
+  list.dataset.history = signature;
+  list.replaceChildren(...(history ?? []).slice().reverse().map(row => {
+    const target = actionQueue.targets.get(row.stepKey);
+    const reason = {
+      'skipped-stock': '库存达标，跳过', 'goal-already-met': '开始前已达标',
+      'goal-met': '已达到结束条件', 'time-complete': '已到挂机时长'
+    }[row.reason];
+    const title = t('第 {round} 轮 · 第 {step} 步', row);
+    return create('li', [title, target && queueLabel(target), reason ? t(reason) :
+      queueRunMessage({ state: row.reason, step: row.step }) || t('队列执行失败。')].filter(Boolean).join(' · '));
+  }));
+}
+
 function showQueueRun() {
   const available = !webMode && Boolean(actionQueue.status.skills?.length);
   byId('queueNative').hidden = !available;
@@ -581,9 +621,20 @@ function showQueueRun() {
     byId(id).disabled = queueCommandPending || ['cancelling', 'restarting'].includes(actionQueue.status.state);
   }
   const status = actionQueue.status;
+  const compatibility = {
+    checking: '正在检查行动列队兼容性…',
+    compatible: '游戏构建 {build} · 行动列队运行文件已通过校验',
+    incompatible: '游戏构建 {build} · 运行文件未通过行动列队校验，仍可使用计算功能',
+    unknown: '游戏构建 {build} · 暂无法确认行动列队兼容性',
+    unavailable: '游戏构建 {build} · 当前只可规划队列'
+  }[status.compatibility];
+  const compatibilityLine = byId('queueCompatibility');
+  compatibilityLine.hidden = webMode || !compatibility;
+  compatibilityLine.textContent = compatibility ? t(compatibility, { build: status.build ?? '—' }) : '';
+  if (!webMode) renderQueueHistory(status.history);
   const wrongCharacter = status.resumeCharacterId && status.resumeCharacterId !== profile?.characterId;
   byId('queueResume').textContent = t(status.state === 'game-already-open' ? '重启游戏并继续队列' : '继续上一轮挂机');
-  byId('queueResume').disabled = !status.resumeId || Boolean(wrongCharacter) || queueBusy() || queueStatusStale || queueCommandPending;
+  byId('queueResume').disabled = status.compatibility === 'incompatible' || !status.resumeId || Boolean(wrongCharacter) || queueBusy() || queueStatusStale || queueCommandPending;
   byId('queueResume').title = t(wrongCharacter ? '请选择上一轮挂机使用的角色' :
     status.state === 'game-already-open' ? '重启游戏并继续队列' :
     status.resumeId ? '从上次中断的步骤继续' : '暂无可继续的挂机记录');
@@ -659,6 +710,27 @@ function queueToolSlots(target) {
     ? catalog.skillToolSlots?.[target.skill] ?? [] : [];
 }
 
+function addQueueStockRow(entry = {}) {
+  const rows = byId('queueEditStockRows');
+  if (rows.children.length >= 20) return;
+  const row = create('div', undefined, 'inputs');
+  const itemLabel = create('label', t('物品'));
+  const item = create('select');
+  item.dataset.stockItem = '';
+  item.required = true;
+  item.append(new Option('—', ''), ...Object.keys(catalog.items).sort((a, b) =>
+    queueItemName(a).localeCompare(queueItemName(b), uiLocale())).map(id => new Option(queueItemName(id), id)));
+  item.value = entry.item ?? '';
+  const countLabel = create('label', t('目标数量'));
+  const value = create('input');
+  value.dataset.stockValue = '';
+  Object.assign(value, { type: 'number', min: 1, max: 1000000000, step: 1, required: true, value: entry.value ?? 1 });
+  itemLabel.append(item);
+  countLabel.append(value);
+  row.append(itemLabel, countLabel, queueButton('移除', () => row.remove()));
+  rows.append(row);
+}
+
 function openQueueStepEditor(step, editLoadout = false) {
   const target = actionQueue.targets.get(step.key);
   if (queueBusy() || !target) return;
@@ -668,6 +740,11 @@ function openQueueStepEditor(step, editLoadout = false) {
   byId('queueEditAction').textContent = queueLabel(target);
   const fields = byId('queueEditGoalFields');
   fields.hidden = editLoadout;
+  const stockEditor = byId('queueEditStock');
+  stockEditor.hidden = editLoadout;
+  stockEditor.open = !editLoadout && Boolean(step.skipWhenStock?.length);
+  byId('queueEditStockRows').replaceChildren();
+  if (!editLoadout) for (const entry of step.skipWhenStock ?? []) addQueueStockRow(entry);
   byId('queueEditLoadout').hidden = !editLoadout;
   if (editLoadout) {
     for (const field of fields.querySelectorAll('input, select')) field.disabled = true;
@@ -842,6 +919,7 @@ function renderActionQueue() {
     edit.setAttribute('aria-label', t('修改第 {number} 步的结束条件', { number: index + 1 }));
     const condition = create('td');
     condition.append(edit);
+    if (step.skipWhenStock?.length) condition.append(create('small', t('库存跳过条件'), 'queue-restriction muted'));
     const duration = create('input');
     Object.assign(duration, { type: 'number', min: step.goal ? 0 : 1, max: maxQueueMinutes, step: 1,
       required: true, value: step.minutes ?? '' });
@@ -955,8 +1033,9 @@ function initActionQueue(catalog) {
   }
   const readSteps = steps => Array.isArray(steps) ? steps.slice(0, maxQueueSteps).filter(step =>
     typeof step?.key === 'string' && (step.minutes === null || validQueueMinutes(step.minutes)))
-    .map(({ key, minutes, goal, loadout }) => ({
+    .map(({ key, minutes, goal, loadout, skipWhenStock }) => ({
       key: actionQueue.targets.has(key) ? key : oldAgilityKeys.get(key) ?? key, minutes, ...(goal && { goal }),
+      ...(skipWhenStock && validQueueStock(skipWhenStock) && { skipWhenStock }),
       ...(Array.isArray(loadout) && { loadout: loadout.slice(0, 32).filter(row =>
         typeof row?.slot === 'string' && (row.item === null || typeof row.item === 'string')) }) })) : [];
   let library;
@@ -1055,6 +1134,7 @@ function initActionQueue(catalog) {
     renderActionQueue();
   });
   const editor = byId('queueEditDialog');
+  byId('queueEditStockAdd').addEventListener('click', () => addQueueStockRow());
   byId('queueEditCancel').addEventListener('click', () => editor.close());
   byId('queueEditForm').addEventListener('input', syncQueueStepEditor);
   byId('queueEditForm').addEventListener('submit', event => {
@@ -1072,6 +1152,11 @@ function initActionQueue(catalog) {
       step = queueStepFromForm(actionQueue.editing.key, 'queueEdit');
       if (!validQueueStep(step)) return;
       if (actionQueue.editing.loadout) step.loadout = actionQueue.editing.loadout;
+      const conditions = [...byId('queueEditStockRows').children].map(row => ({
+        item: row.querySelector('[data-stock-item]').value,
+        value: row.querySelector('[data-stock-value]').valueAsNumber
+      }));
+      if (conditions.length && validQueueStock(conditions)) step.skipWhenStock = conditions;
     }
     actionQueue.steps[index] = step;
     editor.close();

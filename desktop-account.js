@@ -21,6 +21,11 @@
   let status;
   let failed = false;
   let remoteState = 'disabled';
+  let startupEnabled = false;
+  let startupBusy = false;
+  let startupState = '';
+  const startupToggle = document.getElementById('desktopRemoteStartup');
+  const startupNotice = document.getElementById('desktopRemoteStartupState');
   let remoteBusy = false;
   let computers = [];
   let syncState = { active: false, state: 'disabled' };
@@ -36,13 +41,35 @@
 
   async function remoteRequest(action, body) {
     const response = await fetch('remote-queue/' + action, {
-      method: ['status', 'devices'].includes(action) ? 'GET' : 'POST',
+      method: ['status', 'devices', 'startup'].includes(action) && body === undefined ? 'GET' : 'POST',
       headers: { 'X-Calculator-Account': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined
     });
     if (!response.ok) throw new Error('remote-unavailable');
     return response.json();
   }
+
+  async function readStartup() {
+    const { state } = await remoteRequest('startup');
+    startupEnabled = state === 'enabled';
+    startupState = state;
+  }
+
+  startupToggle.addEventListener('click', async () => {
+    if (!user || startupBusy) return;
+    startupBusy = true;
+    render();
+    try {
+      const { state } = await remoteRequest('startup', { mode: startupEnabled ? 'disable' : 'enable' });
+      if (['enabled', 'disabled'].includes(state)) startupEnabled = state === 'enabled';
+      startupState = state;
+    } catch {
+      startupState = 'unavailable';
+    } finally {
+      startupBusy = false;
+      render();
+    }
+  });
 
   async function loadComputers(restore = false) {
     const activeUser = user;
@@ -112,6 +139,15 @@
       unavailable: '此工具暂时无法开启远程控制。', 'sign-in': '请重新登录。',
       'device-limit': '连接的设备太多，请先在网页解除绑定。' };
     remoteStatus.textContent = remoteMessages[remoteState] ? t(remoteMessages[remoteState]) : '';
+    startupToggle.textContent = t(startupEnabled ? '关闭 Windows 后台自启动' : '随 Windows 登录启动后台助手');
+    startupToggle.disabled = startupBusy || pending;
+    const startupMessages = {
+      enabled: '后台助手会在登录 Windows 后启动，不自动打开网页。',
+      'remember-required': '请先勾选记住账号并重新登录。',
+      'remote-required': '请先开启远程控制，等待本机上线。',
+      unavailable: '无法读取或修改 Windows 自启动设置。'
+    };
+    startupNotice.textContent = startupMessages[startupState] ? t(startupMessages[startupState]) : '';
     savedComputers.hidden = !user || !computers.length;
     computerList.replaceChildren(...computers.map(device => {
       const row = document.createElement('li');
@@ -146,7 +182,7 @@
       const result = await request('session');
       user = result.user;
       if (user && !accountPreferencesEnabled) resetAccountPreferences(true);
-      if (user) await Promise.all([loadComputers(), syncRequest('status').then(value => { syncState = value; })]);
+      if (user) await Promise.all([loadComputers(), syncRequest('status').then(value => { syncState = value; }), readStartup().catch(() => {})]);
       return credentialMessages[result.credentialWarning];
     });
   });
@@ -210,7 +246,7 @@
         user = result.user;
         notifyFeedbackAccountChange();
         resetAccountPreferences(true);
-        if (user) await loadComputers(true).catch(() => {});
+        if (user) await Promise.allSettled([loadComputers(true), readStartup()]);
         form.reset();
         return credentialMessages[result.credentialWarning] ?? (submit === 'register' ? '注册成功，已登录。' : '已登录。');
       } finally {
