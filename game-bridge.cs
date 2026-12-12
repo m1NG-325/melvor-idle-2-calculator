@@ -185,6 +185,9 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
         if (!GodotObject.IsInstanceValid(driver)) driver = FindDriver(tree.Root);
         if (driver is null || GameProperty?.GetValue(driver) is not GamesByMalcs.Melvor2.Game game ||
             !game.IsSaveLoaded) return operation == "start" ? TryLoadCharacter(root) : "action-changed";
+        // 屠杀辅助：只读探查当前任务与装备预设，或按预设切换。放在 lease 解析之前，
+        // 因为这两个操作不属于「跑行动」的状态机，请求里不带 lease。
+        if (operation is "slayer-probe" or "slayer-swap") return SlayerOperation(operation, game, root);
         var requestedLease = root.GetProperty("lease").GetString();
         if (operation is "inspect" or "stop")
         {
@@ -631,5 +634,180 @@ internal sealed class CalculatorBridge(SceneTree tree, string directory)
             if (found is not null) return found;
         }
         return null;
+    }
+
+    // ── 屠杀辅助 ──────────────────────────────────────────────────────────
+    // 只做两件事：读出「当前屠杀目标 → 敌人的战斗类型 → 我方应当用哪种类型」，
+    // 以及按预设名切换装备预设。切换走游戏自己的 LoadoutComponent.SwapToLoadout，
+    // 不直接写任何装备槽，因此不会改动预设内容。
+
+    private static readonly BindingFlags MemberFlags =
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    // 游戏的数据对象（CombatStyle 等）把 id 放在基类里，对外只暴露本地化名字，
+    // 所以这里保留一个极小的反射读取口，用法与文件里既有的 PropertyInfo 一致。
+    private static object? DataMember(object? target, string name)
+    {
+        if (target is null) return null;
+        try
+        {
+            var type = target.GetType();
+            var property = type.GetProperty(name, MemberFlags);
+            if (property is not null) return property.GetValue(target);
+            return type.GetField(name, MemberFlags)?.GetValue(target);
+        }
+        catch (Exception) { return null; }
+    }
+
+    private static string? NormalizeStyle(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return null;
+        if (raw.Contains("Melee", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("近战") || raw.Contains("近戰")) return "Melee";
+        if (raw.Contains("Ranged", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("远程") || raw.Contains("遠程") || raw.Contains("精准") || raw.Contains("精準")) return "Ranged";
+        if (raw.Contains("Magic", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("魔法")) return "Magic";
+        return null;
+    }
+
+    private static string? StyleName(object? style)
+    {
+        var name = NormalizeStyle(DataMember(style, "Id") as string ?? DataMember(style, "LocalId") as string);
+        if (name is not null) return name;
+        return NormalizeStyle((DataMember(style, "DisplayName") as GamesByMalcs.Melvor2.Localization.LocalizedString)?.Text);
+    }
+
+    private static string SlayerOperation(string? operation, GamesByMalcs.Melvor2.Game game, JsonElement root)
+    {
+        try
+        {
+            return operation == "slayer-swap" ? SwapLoadout(game, root) : ProbeSlayer(game);
+        }
+        catch (Exception error)
+        {
+            return JsonSerializer.Serialize(new { ok = false, reason = "error:" + error.GetType().Name });
+        }
+    }
+
+    private static string ProbeSlayer(GamesByMalcs.Melvor2.Game game)
+    {
+        var result = new Dictionary<string, object?>
+        {
+            ["ok"] = false,
+            ["character"] = game.CharacterName,
+            ["task"] = null,
+            ["enemyStyles"] = null,
+            ["counterStyle"] = null,
+            ["loadouts"] = Array.Empty<object>(),
+            ["current"] = null,
+            ["recommended"] = null,
+            ["recommendedName"] = null,
+            ["reason"] = null
+        };
+        // Game.Combat 是 internal，外部程序集拿不到，只能反射取；取到的对象本身是强类型，
+        // 后面的成员访问仍然是编译期检查的。
+        var combat = DataMember(game, "Combat") as GamesByMalcs.Melvor2.Entities.Combat.CombatEntity;
+        if (combat is null) { result["reason"] = "no-combat"; return JsonSerializer.Serialize(result); }
+
+        var tasks = combat.SlayerTasks;
+        var master = tasks?.SelectedMaster ?? tasks?.RecentMaster;
+        var enemy = master?.CurrentTask;
+        if (enemy is not null && master is not null)
+        {
+            result["task"] = new Dictionary<string, object?>
+            {
+                ["name"] = enemy.DisplayName?.Text,
+                ["progress"] = master.TaskProgress,
+                ["length"] = master.TaskLength
+            };
+        }
+
+        var styles = new List<string>();
+        if (enemy is not null)
+            foreach (var style in enemy.AvailableStyles)
+            {
+                var name = StyleName(style);
+                if (name is not null && !styles.Contains(name)) styles.Add(name);
+            }
+        if (styles.Count > 0) result["enemyStyles"] = styles;
+        var counter = styles.FirstOrDefault() switch
+        {
+            "Melee" => "Magic",
+            "Ranged" => "Melee",
+            "Magic" => "Ranged",
+            _ => null
+        };
+        result["counterStyle"] = counter;
+
+        var loadouts = combat.Loadouts;
+        var current = loadouts?.CurrentLoadout;
+        result["current"] = current?.Name;
+        var rows = new List<object>();
+        if (loadouts is not null)
+        {
+            var index = 0;
+            foreach (var slot in loadouts.LoadoutDisplayOrder)
+            {
+                if (slot is null) continue;
+                var name = slot.Name;
+                rows.Add(new Dictionary<string, object?>
+                {
+                    ["index"] = index,
+                    ["name"] = name,
+                    ["style"] = NormalizeStyle(name),
+                    ["current"] = string.Equals(name, current?.Name, StringComparison.Ordinal)
+                });
+                index++;
+            }
+        }
+        result["loadouts"] = rows;
+
+        if (counter is not null)
+        {
+            var match = rows.OfType<Dictionary<string, object?>>()
+                .FirstOrDefault(row => string.Equals(row["style"] as string, counter, StringComparison.Ordinal));
+            if (match is not null)
+            {
+                result["recommended"] = match["index"];
+                result["recommendedName"] = match["name"];
+            }
+            else result["reason"] = "no-loadout-for-style";
+        }
+        else if (enemy is null) result["reason"] = "no-task";
+        else result["reason"] = "unknown-enemy-style";
+
+        result["ok"] = true;
+        return JsonSerializer.Serialize(result);
+    }
+
+    private static string SwapLoadout(GamesByMalcs.Melvor2.Game game, JsonElement root)
+    {
+        var result = new Dictionary<string, object?> { ["ok"] = false };
+        var loadouts = (DataMember(game, "Combat") as GamesByMalcs.Melvor2.Entities.Combat.CombatEntity)?.Loadouts;
+        if (loadouts is null) { result["reason"] = "no-loadouts"; return JsonSerializer.Serialize(result); }
+        var slots = loadouts.LoadoutDisplayOrder?.Where(slot => slot is not null).ToList();
+        if (slots is null || slots.Count == 0) { result["reason"] = "no-loadouts"; return JsonSerializer.Serialize(result); }
+
+        var index = root.TryGetProperty("index", out var indexValue) && indexValue.TryGetInt32(out var parsed) ? parsed : -1;
+        var wanted = root.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String
+            ? nameValue.GetString() : null;
+        var target = index >= 0 && index < slots.Count ? slots[index]
+            : wanted is null ? null
+            : slots.FirstOrDefault(slot => string.Equals(slot!.Name, wanted, StringComparison.Ordinal));
+        if (target is null) { result["reason"] = "no-such-loadout"; return JsonSerializer.Serialize(result); }
+
+        var current = loadouts.CurrentLoadout;
+        result["before"] = current?.Name;
+        result["target"] = target.Name;
+        if (string.Equals(current?.Name, target.Name, StringComparison.Ordinal))
+        {
+            result["ok"] = true;
+            result["reason"] = "already";
+            return JsonSerializer.Serialize(result);
+        }
+        loadouts.SwapToLoadout(target.Data);
+        result["ok"] = true;
+        return JsonSerializer.Serialize(result);
     }
 }

@@ -177,6 +177,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     'experience.js': ['text/javascript', 'experience.js'],
     'xp-progress.js': ['text/javascript', 'xp-progress.js'],
     'combat.js': ['text/javascript', 'combat.js'],
+    'auto-slayer.js': ['text/javascript', 'auto-slayer.js'],
     'combat-model.js': ['text/javascript', 'combat-model.js'],
     'combat-training.js': ['text/javascript', 'combat-training.js'],
     'skill-training.js': ['text/javascript', 'skill-training.js'],
@@ -571,6 +572,31 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
           return json(response, { state }, 409);
         }
       })();
+    }
+    if (route.startsWith('slayer/')) {
+      // 屠杀辅助：只读探查当前任务与装备预设，以及按预设切换。
+      // 和其它写操作一样校验 Origin，避免被其它页面驱动这些动作。
+      if (!gameBridge) return json(response, { ok: false, reason: 'game-closed' }, 503);
+      if ((request.method !== 'GET' || request.headers.origin) && request.headers.origin !== 'http://' + host) {
+        return json(response, { ok: false, reason: 'forbidden' }, 403);
+      }
+      const readState = async (operation, params, timeout) => {
+        const state = await gameBridge.send(operation, params, AbortSignal.timeout(8000), timeout).catch(() => null);
+        if (state === null) return { ok: false, reason: 'game-closed' };
+        try { return typeof state === 'string' ? JSON.parse(state) : state; }
+        catch { return { ok: false, reason: state === 'action-changed' ? 'action-changed' : 'game-error' }; }
+      };
+      if (route === 'slayer/probe' && request.method === 'GET') {
+        return json(response, await readState('slayer-probe', {}, 10000));
+      }
+      const swap = /^slayer\/swap-loadout\/(\d+)$/.exec(route);
+      if (swap && request.method === 'POST') {
+        const index = Number(swap[1]);
+        const data = await readState('slayer-swap', { index }, 14000);
+        log.record(data.ok ? 'slayer_swapped' : 'slayer_swap_failed', { index, reason: data.reason });
+        return json(response, data);
+      }
+      return json(response, { ok: false, reason: 'unsupported' }, 404);
     }
     if (route === 'preferences' && request.method === 'POST') return writePreferences(request, response, json,
       preferencesFile, log, data => { queuePreferencesData = data; });
