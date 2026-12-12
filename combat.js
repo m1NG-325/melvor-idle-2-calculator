@@ -10,6 +10,10 @@ function combatHealthLimit(attributes, rate, hitpoints = attributes?.currentHp) 
   return { hours: budget > 0 ? budget / damage : 0, remaining: hours => Math.max(0, initial - damage * hours) };
 }
 
+function completedCombatCount(progress) {
+  return Math.floor(progress + Math.min(1e-7, Math.abs(progress) * Number.EPSILON * 2));
+}
+
 function estimateCombat(target, items, options) {
   const plannedHours = Math.min(options.hours, options.cap || Infinity);
   let activeHours = 0;
@@ -68,14 +72,14 @@ function estimateCombat(target, items, options) {
       break;
     }
     for (const supply of exhausted) expired.set(supply.id, activeHours);
-    const next = options.nextStage?.({ expired, remaining, hitpoints, kills: Math.floor(killProgress), progress: killProgress });
+    const next = options.nextStage?.({ expired, remaining, hitpoints, kills: completedCombatCount(killProgress), progress: killProgress });
     if (options.nextStage && !next) {
       limit = exhausted[0]?.id;
       break;
     }
     stage = next ?? stage;
   }
-  const kills = Math.floor(killProgress);
+  const kills = completedCombatCount(killProgress);
   const direct = target.gold * kills;
   const drops = target.drops.map(({ id, perKill }) => {
     const quantity = options.collect ? perKill * kills : 0;
@@ -128,9 +132,9 @@ function measuredCombatRate(before, after) {
   const changes = combatKillChanges(first, next);
   if (changes.length !== 1 || changes[0].kills < 1 || changes[0].id !== encounter.enemy) return null;
   const usage = first.usageTracked && next.usageTracked ? Object.fromEntries(
-    Object.keys(next.supplies ?? {}).map(id => {
+    Object.keys(next.supplies ?? {}).flatMap(id => {
       const change = next.supplies[id] - (first.supplies?.[id] ?? 0);
-      return [id, Math.max(0, change) * 3600000 / milliseconds];
+      return change >= 0 ? [[id, change * 3600000 / milliseconds]] : [];
     })
   ) : null;
   const food = after.combat.food;
@@ -199,12 +203,12 @@ function combatExperiencePlan(character, attributes, target, estimate, model, mo
     const wait = Math.min(stats?.respawn ?? 0, Math.max(0, cycle - interval));
     const expectedTurns = Math.max(1, Math.ceil((cycle - wait) / interval));
     const fightInterval = (cycle - wait) / expectedTurns;
-    const completeBefore = Math.floor(phase.progress);
+    const completeBefore = completedCombatCount(phase.progress);
     function damageProgress(cycles) {
-      const kills = Math.floor(cycles);
+      const kills = completedCombatCount(cycles);
       const elapsed = (cycles - kills) * cycle;
       const partial = Number.isFinite(fightInterval) && fightInterval > 0
-        ? Math.floor(Math.max(0, elapsed - wait) / fightInterval) / expectedTurns : 0;
+        ? completedCombatCount(Math.max(0, elapsed - wait) / fightInterval) / expectedTurns : 0;
       return kills + partial;
     }
     const damageBefore = damageProgress(phase.progress);
@@ -217,7 +221,7 @@ function combatExperiencePlan(character, attributes, target, estimate, model, mo
         (perFight[skill] ?? 0) + (perKill[skill] ?? 0) > 0,
       xpAt(skill, milliseconds) {
         const cycles = phase.progress + milliseconds * rate / 3600000;
-        const kills = Math.floor(cycles);
+        const kills = completedCombatCount(cycles);
         if (skill === 'Slayer') {
           return tasks.reduce((sum, task) => sum + Math.min(kills, task.remaining) -
             Math.min(completeBefore, task.remaining), 0) * slayerPerKill;
@@ -519,6 +523,101 @@ function filterCombatTargets(preferred = byId('combatTarget').value) {
   combatView.includesQuests = byId('combatIncludeQuestLocations').checked;
 }
 
+function initSlayerPresets() {
+  const panel = byId('slayerPanel');
+  if (webMode || !panel) return;
+  panel.hidden = false;
+  const auto = byId('slayerAuto'), apply = byId('slayerApply'), refresh = byId('slayerRefresh');
+  const metrics = byId('slayerMetrics'), status = byId('slayerStatus');
+  const labels = { Melee: '近战', Magic: '魔法', Ranged: '远程' };
+  const messages = {
+    'game-closed': '未连接游戏，请先通过行动队列启动游戏并载入角色。',
+    'character-not-found': '请先选择角色存档。',
+    'character-mismatch': '游戏角色与所选存档不一致。',
+    'action-changed': '请先在游戏中载入角色。',
+    'no-task': '当前没有进行中的屠杀任务。',
+    'unknown-style': '目标有多种战斗风格或风格未知，暂不推荐。',
+    missing: '没有匹配的装备页，请检查预设名称。',
+    ambiguous: '多个装备页匹配同一风格，请只保留一个匹配名称。',
+    busy: '行动队列或配装操作进行中，已暂停切换。',
+    paused: '游戏已暂停，请恢复后刷新。',
+    changed: '目标或装备页已变化，请刷新任务。',
+    ready: '已找到克制预设，请确认装备页内容。',
+    matched: '当前已使用克制预设。',
+    switched: '已切换到推荐预设。'
+  };
+  let generation = 0, timer, token, pending = false;
+  const visible = () => panel.open && !document.hidden && !byId('combatPage').hidden;
+  function stop() {
+    clearTimeout(timer);
+    auto.checked = false;
+  }
+  function reset() {
+    generation++;
+    stop();
+    token = null;
+    pending = false;
+    metrics.hidden = true;
+    metrics.replaceChildren();
+    status.textContent = '';
+    refresh.disabled = false;
+    apply.disabled = auto.disabled = true;
+    if (visible()) void run();
+  }
+  async function run(manual = false) {
+    if (pending || !visible()) return;
+    const epoch = generation, characterId = combatView.character?.characterId;
+    const valid = () => epoch === generation && visible() && characterId === combatView.character?.characterId;
+    const oldToken = token;
+    pending = refresh.disabled = apply.disabled = true;
+    status.textContent = t(manual ? '正在切换预设…' : '正在读取屠杀任务…');
+    let state = 'failed', preset;
+    try {
+      if (!characterId) state = 'character-not-found';
+      else if (queueBusy() || combatView.equipping) state = 'busy';
+      else {
+        const result = await queueRequest('slayer-probe', { characterId });
+        if (!valid()) return;
+        preset = result.preset;
+        state = preset?.reason ?? result.state;
+        if (manual && oldToken !== preset?.token) state = 'changed';
+        if (state === 'ready' && (manual || auto.checked)) {
+          if (queueBusy() || combatView.equipping) state = 'busy';
+          else state = (await queueRequest('slayer-swap', { characterId, token: preset.token })).state;
+          if (state === 'switched') preset.current = preset.recommended;
+        }
+      }
+    } catch { state = 'failed'; }
+    if (!valid()) return;
+    pending = refresh.disabled = false;
+    token = state === 'ready' ? preset.token : null;
+    apply.disabled = !token;
+    auto.disabled = !['ready', 'matched', 'switched'].includes(state);
+    if (auto.disabled) stop();
+    metrics.hidden = !preset || state === 'changed';
+    if (!metrics.hidden) {
+      metrics.replaceChildren(...[
+        ['屠杀目标', preset.task + ' · ' + preset.progress + '/' + preset.length],
+        ['目标风格 → 克制风格', [preset.style, preset.counter].map(s => labels[s] ? t(labels[s]) : '—').join(' → ')],
+        ['当前装备页', preset.current || '—'], ['推荐装备页', preset.recommended || '—']
+      ].map(([label, value]) => {
+        const field = create('div', t(label));
+        field.append(create('strong', value));
+        return field;
+      }));
+    }
+    status.textContent = t(messages[state] ?? '未能确认游戏状态，请刷新任务后重试。');
+    clearTimeout(timer);
+    if (auto.checked) timer = setTimeout(() => run(), 15000);
+  }
+  panel.addEventListener('toggle', reset);
+  document.addEventListener('visibilitychange', reset);
+  auto.onchange = () => auto.checked ? run() : stop();
+  refresh.onclick = () => run();
+  apply.onclick = () => run(true);
+  combatView.resetSlayer = reset;
+}
+
 function initCombat(catalog) {
   const targets = catalog.combatTargets ?? [];
   const model = catalog.combatModel;
@@ -530,6 +629,7 @@ function initCombat(catalog) {
     model, supplyRules: { ...catalog.combatSupplies, ...currencyRules }, suppressed: new Set(),
     kept: new Set(), supplies: [], samples: new Map(), character: null };
   initCombatTraining();
+  initSlayerPresets();
   const locations = new Map([...targets.flatMap(enemy => enemy.areas.map(area => [area.id, area])),
     ...dungeons.map(dungeon => [dungeon.id, dungeon])]);
   const areaOrder = new Map((catalog.combatAreaOrder ?? []).map((id, i) => [id, i]));
@@ -546,6 +646,7 @@ function initCombat(catalog) {
   const form = byId('combatOptions');
   form.addEventListener('submit', event => event.preventDefault());
   const renderChangedOptions = event => {
+    if (!event.target.closest('#combatTargetOptions, #combatSupplyDetails')) return;
     if (['combatLocationFilter', 'combatIncludeQuestLocations'].includes(event.target.id)) combatView.applyRecommendation = false;
     if (event.target === target && target.value === recommendedCombatTarget) {
       if (event.type === 'change') {
@@ -565,6 +666,18 @@ function initCombat(catalog) {
   const comparison = byId('combatCompare');
   comparison.addEventListener('toggle', () => { if (comparison.open) renderCombatComparison(); });
   comparison.addEventListener('change', renderCombatComparison);
+  byId('combatGearSearch').addEventListener('click', () => void recommendCombatGear());
+  byId('combatGearIncludeCraft').addEventListener('change', renderCombat);
+  byId('combatGearPriority').addEventListener('change', renderCombat);
+  byId('combatGearCompare').addEventListener('click', event => {
+    const detail = byId('combatGearDetailed');
+    detail.hidden = !detail.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!detail.hidden));
+    renderCombatGear();
+    if (!detail.hidden) detail.scrollIntoView({ block: 'nearest' });
+  });
+  byId('combatGearCraft').addEventListener('click', () => void craftRecommendedCombatGear());
+  byId('combatGearEquip').addEventListener('click', () => void equipRecommendedCombatGear());
   byId('combatAddSupply').addEventListener('click', () => openCombatSupplyPicker(null));
   byId('combatPickerClose').addEventListener('click', () => byId('combatSupplyPicker').close());
   byId('combatPickerSearch').addEventListener('input', renderCombatSupplyChoices);
@@ -616,7 +729,9 @@ function updateCombat(character) {
     const snapshot = { date, combat, levels, purchases, astrologyNodes, unlockedPets, ranks };
     combatView.samples.set(character.characterId, updateCombatSample(entry, snapshot));
   }
+  const slayerCharacterChanged = combatView.character?.characterId !== character?.characterId;
   combatView.character = character;
+  if (slayerCharacterChanged) combatView.resetSlayer?.();
   syncCombatSupplies();
   renderCombat();
   scheduleCombatRecommendation();
@@ -938,7 +1053,7 @@ function combatAfterSupplies(context, manual, state, configured = true) {
   const stageAttributes = combatAttributes(model, stageCharacter, target, area, spells, combatView.supplyRules);
   const calibration = attributes?.perHour > 0 ? context.killsPerHour / attributes.perHour : 1;
   const killsPerHour = manual ? context.killsPerHour : stageAttributes?.perHour * calibration;
-  if (!Number.isFinite(killsPerHour)) return null;
+  if (!Number.isFinite(killsPerHour) || !(killsPerHour > 0)) return null;
   const stage = { ...context, character: stageCharacter, attributes: stageAttributes, killsPerHour };
   const supplies = combatSupplies(stage, null, state.expired, configured, configured);
   return supplies && { ...stage, supplies: supplies.entries, unknown: supplies.unknown };
@@ -1013,7 +1128,7 @@ async function recommendCombatTarget(apply = false) {
         return;
       }
       const { estimate } = dungeonCombatEstimate(dungeon, options);
-      if (!estimate?.kills || estimate.unknown || estimate.phases.some(phase => phase.lethalHit)) continue;
+      if (!estimate?.kills || estimate.unknown || estimate.manualPause || estimate.phases.some(phase => phase.lethalHit)) continue;
       if (!best || estimate.net > best.net) best = { target: dungeon, net: estimate.net };
     }
     if (!best) {
@@ -1043,7 +1158,7 @@ async function recommendCombatTarget(apply = false) {
 
 function renderCombatComparison() {
   if (!combatView || !byId('combatCompare').open) return;
-  const { character, model, spells, supplyRules, items, kept } = combatView;
+  const { character, model, supplyRules, items, kept } = combatView;
   const status = byId('combatCompareStatus');
   const table = byId('combatCompareTable');
   const targetId = byId('combatTarget').value;
@@ -1100,31 +1215,44 @@ function renderCombatComparison() {
   }
   const options = { hours, cap, collect: byId('combatCollect').checked, sell: byId('combatSell').checked,
     keep: new Set([...kept, ...(character.keep ?? [])]) };
-  function evaluate(candidate) {
-    if (dungeon) {
-      const { estimate, error } = dungeonCombatEstimate(dungeon, options, candidate, false);
-      if (!estimate) return { message: error && t(error) };
-      const fights = dungeonExperienceFights(candidate, estimate, model);
-      const xp = fights.reduce((total, { count, plan }) => total +
-        COMBAT_XP_SKILLS.reduce((sum, skill) => sum + plan.completedFights(skill, count), 0), 0);
-      return { estimate, xp };
-    }
-    const attributes = combatAttributes(model, candidate, target, area, spells, supplyRules);
-    if (!(attributes?.perHour > 0) ||
-      !trainingRequirementsMet([...target.requirements, ...area.requirements], candidate, attributes.style, catalog)) {
-      return { attributes, message: t('该配装无法估算此目标，请检查解锁、弹药和符文。') };
-    }
-    const context = { character: candidate, attributes, killsPerHour: attributes.perHour, target, area, spells, model };
-    const supplies = combatSupplies(context, null, null, false, false);
-    const estimate = estimateCombat(target, items, { ...options, ...context, supplies: supplies.entries,
-      unknown: supplies.unknown, nextStage: state => combatAfterSupplies(context, false, state, false) });
-    const plan = combatExperiencePlan(candidate, attributes, target, estimate, model, combatXpModifiers(model, catalog));
-    return { estimate, attributes, xp: COMBAT_XP_SKILLS.reduce((sum, skill) => sum + plan.total(skill), 0) };
+  const context = { target, area, dungeon, options };
+  const results = [character, actor].map(candidate =>
+    combatComparisonEvaluation(context, candidate, evaluateCombatGear(context, candidate)));
+  renderCombatComparisonRows('combatCompareRows', 'combatCompareStatus', dungeon, results);
+  table.hidden = false;
+}
+
+function combatComparisonEvaluation({ dungeon, target }, character, { estimate, attributes, error }) {
+  if (!estimate) return { attributes, message: error && t(error) };
+  const { model } = combatView;
+  let xpForSkill;
+  if (dungeon) {
+    const fights = dungeonExperienceFights(character, estimate, model);
+    xpForSkill = skill => fights.reduce((total, { count, plan }) => total + plan.completedFights(skill, count), 0);
+  } else {
+    const plan = combatExperiencePlan(character, attributes, target, estimate, model, combatXpModifiers(model, catalog));
+    xpForSkill = skill => plan.total(skill);
   }
-  const results = [evaluate(character), evaluate(actor)];
-  status.textContent = results.map(result => result.message).filter(Boolean).join(' · ');
-  const risk = result => result.estimate?.phases.some(phase => phase.lethalHit) ? t('有致命伤害风险') :
-    result.estimate?.unknown || result.estimate?.phases.some(phase => phase.attributes?.effectsPartial) ? t('部分机制待确认') : '—';
+  const xpBySkill = Object.fromEntries(COMBAT_XP_SKILLS.map(skill => [skill, xpForSkill(skill)]));
+  return { estimate, attributes, xpBySkill, xp: Object.values(xpBySkill).reduce((total, xp) => total + xp, 0) };
+}
+
+function combatComparisonRisk({ estimate }) {
+  if (!estimate) return null;
+  if (estimate.phases.some(phase => phase.lethalHit)) return t('有致命伤害风险');
+  if (estimate.manualPause) return t('包含需要手动继续的副本阶段');
+  if (estimate.unknown || estimate.phases.some(phase => phase.attributes?.effectsPartial ||
+      phase.encounters?.some(row => row.attributes.effectsPartial))) return t('部分机制待确认');
+  return null;
+}
+
+function combatComparisonLimit({ estimate }) {
+  return estimate?.limit === 'Hitpoints' ? t('生命值不足以继续战斗') :
+    estimate?.limit && combatSupplyName(estimate.limit);
+}
+
+function renderCombatComparisonRows(rowsId, statusId, dungeon, results) {
+  byId(statusId).textContent = results.map(result => result.message).filter(Boolean).join(' · ');
   const fields = [
     ...(!dungeon ? [['命中率', ({ attributes }) => attributes?.hitChance?.toLocaleString(uiLocale(), {
       style: 'percent', maximumFractionDigits: 1
@@ -1132,20 +1260,508 @@ function renderCombatComparison() {
     ['预计可获 XP', ({ xp }) => xp == null ? null : formatXp(xp)],
     ['净收益', ({ estimate }) => estimate && formatGp(estimate.net)],
     ['预计行动时长', ({ estimate }) => estimate && formatXpDuration(estimate.activeHours)],
-    ['限制', ({ estimate }) => estimate?.limit === 'Hitpoints' ? t('生命值不足以继续战斗') :
-      estimate?.limit && combatSupplyName(estimate.limit)],
-    ['战斗风险', risk]
+    ['限制', combatComparisonLimit],
+    ['战斗风险', combatComparisonRisk]
   ];
-  byId('combatCompareRows').replaceChildren(...fields.map(([label, format]) => {
+  byId(rowsId).replaceChildren(...fields.map(([label, format]) => {
     const row = create('tr');
-    row.append(create('th', t(label)), ...results.map(result => create('td', format(result) ?? '—')));
+    const heading = create('th', t(label));
+    heading.scope = 'row';
+    row.append(heading, ...results.map(result => create('td', format(result) ?? '—')));
     return row;
   }));
-  table.hidden = false;
+}
+
+function renderRecommendedCombatDetails(dungeon, results) {
+  byId('combatGearDetailedStatus').textContent = results.map(result => result.message).filter(Boolean).join(' · ');
+  const cost = result => result.estimate?.costs.reduce((sum, row) => sum + row.value, 0);
+  const number = value => decimals.format(value);
+  const percent = value => number(value * 100) + '%';
+  const seconds = value => t('{value} 秒', { value: number(value / 1000) });
+  const supplies = new Set(results.flatMap(result => result.estimate?.costs.filter(row => row.quantity > 0)
+    .map(row => row.id) ?? []));
+  const groups = [
+    ['战斗收益', [
+      [t(dungeon ? '预计通关次数' : '预计击杀数'), result => result.estimate?.kills, fullNumber],
+      [t('预计行动时长'), result => result.estimate?.activeHours, formatXpDuration],
+      [t('预计到手 GP'), result => result.estimate?.payout, formatGp],
+      [t('补给机会成本'), cost, formatGp],
+      [t('净收益'), result => result.estimate?.net, formatGp]
+    ]],
+    ['进攻与生存', [
+      ...(!dungeon ? [
+        [t('命中率'), result => result.attributes?.hitChance, percent, value => t('{value} 个百分点', { value: number(value * 100) })],
+        [t('最小伤害'), result => result.attributes?.minHit, number],
+        [t('最大伤害'), result => result.attributes?.maxHit, number],
+        [t('回合间隔'), result => result.attributes?.interval, seconds],
+        [t('最大生命值'), result => result.attributes?.maxHp, number],
+        [t('敌人最大伤害'), result => result.attributes?.enemy?.maxHit, number]
+      ] : []),
+      [t('限制'), combatComparisonLimit],
+      [t('战斗风险'), combatComparisonRisk]
+    ]],
+    ['补给消耗', [...supplies].map(id => [
+      combatSupplyName(id), result => result.estimate && (result.estimate.costs.find(row => row.id === id)?.quantity ?? 0), number
+    ])],
+    ['预计可获 XP', [
+      [t('经验总计'), result => result.xp, formatXp],
+      ...COMBAT_XP_SKILLS.filter(skill => results.some(result => result.xpBySkill?.[skill] > 0)).map(skill =>
+        [skillName(skill, catalog.xpSkills), result => result.xpBySkill?.[skill], formatXp])
+    ]]
+  ];
+  byId('combatGearDetailedRows').replaceChildren(...groups.flatMap(([title, fields]) => {
+    if (!fields.length) return [];
+    const group = create('tr', undefined, 'combat-compare-group');
+    const label = create('th', t(title));
+    label.colSpan = 4;
+    group.append(label);
+    const rows = fields.map(([name, get, format, formatDelta = format]) => {
+      const row = create('tr');
+      const heading = create('th', name);
+      heading.scope = 'row';
+      const values = results.map(get);
+      const gap = values.every(Number.isFinite) ? values[1] - values[0] : 0;
+      row.append(heading, ...values.map(value => create('td', value == null ? '—' : format ? format(value) : value)),
+        create('td', gap ? (gap > 0 ? '+' : '−') + formatDelta(Math.abs(gap)) : '—', gap ? 'combat-compare-delta' : undefined));
+      return row;
+    });
+    return [group, ...rows];
+  }));
+}
+
+function combatGearContext() {
+  const { character, targets, dungeons, kept } = combatView;
+  const id = byId('combatTarget').value;
+  const target = targets.find(row => row.id === id);
+  const area = target?.areas.find(row => row.id === byId('combatAreaChoice').value);
+  const dungeon = dungeons.find(row => row.id === id);
+  const hours = byId('combatHours').valueAsNumber;
+  const cap = byId('combatCap').valueAsNumber;
+  if (!character?.characterId || !character.combat?.equipment || !(dungeon || area) ||
+      !byId('combatHours').checkValidity() || !byId('combatCap').checkValidity() || !(hours > 0 && cap > 0)) return null;
+  return { character, target, area, dungeon, options: {
+    hours, cap, collect: byId('combatCollect').checked, sell: byId('combatSell').checked,
+    keep: new Set([...kept, ...(character.keep ?? [])])
+  } };
+}
+
+function combatGearContextKey(context) {
+  if (!context) return '';
+  const { character, target, area, dungeon, options } = context;
+  return JSON.stringify([character.characterId, target?.id, area?.id, dungeon?.id,
+    options.hours, options.cap, options.collect, options.sell, [...options.keep].sort(),
+    byId('combatGearIncludeCraft').checked, byId('combatGearPriority').value,
+    character.combat.equipment.map(({ slot, id }) => [slot, id]), character.combat.stances,
+    character.combat.spell, character.combat.food?.id, character.combat.prayers]);
+}
+
+function combatGearProfileKey(character) {
+  // Background save reads must not restart a gear search for changes to unrelated stats.
+  const currencies = Object.fromEntries(Object.entries(character.currencies ?? {}).filter(([id]) => combatView.supplyRules[id]));
+  character = { ...character, currencies, recipeStatistics: undefined };
+  if (byId('combatGearIncludeCraft').checked) return combatTrainingProfileKey(character);
+  const { model, supplyRules } = combatView;
+  const stock = Object.fromEntries(Object.entries(character.stock ?? {})
+    .filter(([id, count]) => count > 0 && (model.items[id]?.slotType || supplyRules[id])));
+  return combatTrainingProfileKey({ ...character, stock });
+}
+
+function combatGearRows(combat) {
+  const rows = new Map();
+  const { model, items, spells } = combatView;
+  const weapon = model.items[combat.equipment.find(row => row.slot === 'Weapon')?.id ?? 'DefaultWeapon']?.weapon;
+  const type = baseCombatId(weapon?.Type);
+  const stanceId = combat.stances?.[type] ?? model.weaponTypes[type]?.stances[0];
+  const stance = model.stances[stanceId];
+  if (stanceId) rows.set('stance', [t('攻击姿态'), gameName(stance) || stanceId]);
+  for (const { slot, id, quantity } of combat.equipment) {
+    if (id === 'DefaultWeapon') continue;
+    const name = gameName(items[id]) || id;
+    rows.set(slot, [gameName(catalog.combatSlots[slot]) || slot, quantity > 1 ? name + ' × ' + fullNumber(quantity) : name]);
+  }
+  if (combat.spell && model.styles[stance?.style]?.UsesSpells) {
+    rows.set('spell', [t('法术'), gameName(spells[combat.spell]) || combat.spell]);
+  }
+  if (combat.food) rows.set('food', [t('食物'), combatSupplyName(combat.food)]);
+  return rows;
+}
+
+function combatGearMetric(label, current, recommended, format) {
+  const card = create('li');
+  const header = create('div', undefined, 'combat-gear-metric-heading');
+  header.append(create('b', t(label)));
+  if (Number.isFinite(current) && Number.isFinite(recommended)) {
+    const difference = recommended - current;
+    const delta = create('span', difference ? (difference > 0 ? '+' : '−') + format(Math.abs(difference)) : t('相同'),
+      'combat-gear-delta');
+    if (difference) delta.dataset.direction = difference > 0 ? 'up' : 'down';
+    header.append(delta);
+  }
+  const values = create('div', undefined, 'combat-gear-values');
+  const before = create('div');
+  before.append(create('small', t('当前配装'), 'muted'), create('span', Number.isFinite(current) ? format(current) : '—'));
+  const after = create('div');
+  after.append(create('small', t('推荐配装'), 'muted'), create('strong', format(recommended)));
+  const arrow = create('span', '→', 'combat-gear-arrow');
+  arrow.setAttribute('aria-hidden', 'true');
+  values.append(before, arrow, after);
+  card.append(header, values);
+  return card;
+}
+
+function renderCombatGear(context = combatGearContext()) {
+  if (byId('combatPage').hidden) {
+    clearTimeout(combatView.gearTimer?.id);
+    combatView.gearTimer = null;
+    if (combatView.gearSearch?.pending) combatView.gearSearch = null;
+    return;
+  }
+  const key = combatGearContextKey(context);
+  const profileKey = context && combatGearProfileKey(context.character);
+  if (combatView.gearSearch && combatView.gearSearch.key !== key) {
+    combatView.gearSearch = null;
+  }
+  const search = combatView.gearSearch;
+  if (context && !search) {
+    if (combatView.gearTimer?.key !== key) {
+      clearTimeout(combatView.gearTimer?.id);
+      combatView.gearTimer = { key, id: setTimeout(() => void recommendCombatGear(), 250) };
+    }
+  } else {
+    clearTimeout(combatView.gearTimer?.id);
+    combatView.gearTimer = null;
+  }
+  const button = byId('combatGearSearch');
+  button.disabled = !context || Boolean(search?.pending);
+  const status = byId('combatGearStatus');
+  const panel = byId('combatGearResults');
+  const result = search?.result;
+  const stale = search && !search.pending && search.profileKey !== profileKey;
+  const gearChanges = result && recommendedCombatGearChanges(context.character, result.actor.combat.equipment);
+  const viewKey = JSON.stringify([uiLanguage, search?.pending, stale, byId('combatGearDetailed').hidden,
+    gearChanges && [...gearChanges.missing], gearChanges?.changes.length,
+    combatView.crafting, combatView.equipping, queueBusy(), search?.craftStatus, search?.actionStatus]);
+  if (search && search.viewKey === viewKey) return;
+  if (search) search.viewKey = viewKey;
+  panel.hidden = !result;
+  if (!result) {
+    status.textContent = stale ? t('存档数据已变化，可点击「重新估算」更新推荐。') : t(search?.message ?? (context ?
+      '正在比较可用配装…' :
+      '请选择角色、战斗目标和有效的挂机时长。'));
+    return;
+  }
+  const { actor, estimate } = result;
+  status.textContent = [
+    stale ? t('存档数据已变化，可点击「重新估算」更新推荐。') : t(search.message),
+    result.preparation?.crafts.length > 0 && t('推荐收益按装备已制作估算。'),
+    search.limited && t('本次比较了部分可用组合。'),
+    (estimate.unknown || estimate.phases.some(phase => phase.attributes?.effectsPartial ||
+      phase.encounters?.some(row => row.attributes.effectsPartial))) && t('部分机制待确认')
+  ].filter(Boolean).join(' · ');
+  const baseline = search.baseline?.estimate;
+  const metrics = [
+    ['净收益', 'net', formatGp],
+    [context.dungeon ? '预计通关次数' : '预计击杀数', 'kills', fullNumber],
+    ['预计行动时长', 'activeHours', formatXpDuration]
+  ];
+  byId('combatGearMetrics').replaceChildren(...metrics.map(([label, field, format]) =>
+    combatGearMetric(label, baseline?.[field], estimate[field], format)));
+  const currentRows = combatGearRows(search.character.combat);
+  const recommendedRows = combatGearRows(actor.combat);
+  const changedItems = [];
+  const unchangedItems = [];
+  for (const [id, [label]] of new Map([...currentRows, ...recommendedRows])) {
+    const current = currentRows.get(id)?.[1];
+    const recommended = recommendedRows.get(id)?.[1];
+    const row = create('li');
+    row.append(create('div', label, 'combat-gear-slot muted'));
+    if (current === recommended) {
+      row.append(create('span', current));
+      unchangedItems.push(row);
+    } else {
+      const values = create('div', undefined, 'combat-gear-item-values');
+      values.append(create('span', current ?? '—'), create('span', '→', 'combat-gear-arrow'), create('strong', recommended ?? '—'));
+      row.append(values);
+      changedItems.push(row);
+    }
+  }
+  byId('combatGearChangesHeading').textContent = changedItems.length ?
+    t('配装变化（{count} 项）', { count: fullNumber(changedItems.length) }) : t('配装无变化');
+  byId('combatGearDirection').hidden = !changedItems.length;
+  byId('combatGearItems').replaceChildren(...changedItems);
+  byId('combatGearUnchanged').hidden = !unchangedItems.length;
+  byId('combatGearUnchangedHeading').textContent = t('未变化的栏位（{count} 项）', { count: fullNumber(unchangedItems.length) });
+  byId('combatGearUnchangedItems').replaceChildren(...unchangedItems);
+  if (!byId('combatGearDetailed').hidden) {
+    renderRecommendedCombatDetails(context.dungeon, [
+      combatComparisonEvaluation(context, search.character, search.baseline),
+      combatComparisonEvaluation(context, actor, result)
+    ]);
+  }
+  const { missing, changes } = gearChanges;
+  byId('combatGearCraft').disabled = Boolean(combatView.crafting);
+  byId('combatGearCraftStatus').textContent = t(search.craftStatus?.message ?? (webMode ?
+    '制作和穿戴装备需使用 Windows 桌面版。' : !missing.size ? '推荐装备已齐备，无需制作。' : ''), search.craftStatus?.values);
+  byId('combatGearEquip').disabled = !!missing.size || !changes.length || webMode || Boolean(combatView.equipping) || queueBusy();
+  byId('combatGearActionStatus').textContent = search.actionStatus || (missing.size ?
+    t('尚缺装备：{items}', { items: [...missing].map(([id, count]) => combatSupplyName(id) + ' × ' + fullNumber(count)).join(' · ') }) :
+    '');
+}
+
+function combatGearStock(owned, equipment) {
+  const stock = { ...owned };
+  for (const { id, quantity } of equipment) stock[id] = Math.max(0, (stock[id] ?? 0) - quantity);
+  return stock;
+}
+
+function recommendedCombatGearChanges(character, wanted) {
+  const before = new Map(character.combat.equipment.filter(row => row.id !== 'DefaultWeapon').map(row => [row.slot, row]));
+  const after = new Map(wanted.filter(row => row.id !== 'DefaultWeapon').map(row => [row.slot, row]));
+  const bank = { ...character.stock };
+  const missing = new Map();
+  const changes = [];
+  for (const [slot, row] of after) {
+    const worn = before.get(slot)?.id === row.id ? before.get(slot).quantity : 0;
+    const needed = Math.max(0, row.quantity - worn);
+    if (!needed) continue;
+    const short = Math.max(0, needed - (bank[row.id] ?? 0));
+    if (short) missing.set(row.id, (missing.get(row.id) ?? 0) + short);
+    bank[row.id] = Math.max(0, (bank[row.id] ?? 0) - needed);
+    changes.push(row);
+  }
+  for (const slot of before.keys()) if (!after.has(slot)) changes.push({ slot, id: null, quantity: 0 });
+  return { missing, changes };
+}
+
+async function craftRecommendedCombatGear() {
+  const search = combatView.gearSearch;
+  const result = search?.result;
+  const character = combatView.character;
+  if (!result || combatView.crafting) return;
+  const status = (message, values) => {
+    search.craftStatus = { message, values };
+    byId('combatGearCraftStatus').textContent = t(message, values);
+  };
+  const { missing } = recommendedCombatGearChanges(character, result.actor.combat.equipment);
+  if (webMode) return status('请在 Windows 桌面版打开战斗收益，勾选「包括可制作装备」后再制作。');
+  if (!missing.size) return status(byId('combatGearIncludeCraft').checked ? '推荐装备已齐备，无需制作。' :
+    '推荐装备已齐备。想比较可制作的新装备，请勾选「包括可制作装备」。');
+  if (queueBusy() || queueCommandPending) return status('当前有行动队列正在处理，请结束后再制作。');
+  if (queueStatusStale) return status('暂时无法读取挂机状态，正在重试。');
+  if (actionQueue.status.compatibility === 'incompatible' || !actionQueue.status.skills?.length) {
+    return status('当前游戏无法运行制作队列，请查看行动队列中的兼容性提示。');
+  }
+  const plan = planProduction(catalog, character, productionView.index, null, 0, true, productionCycle,
+    { shopping: new Map([...missing].map(([id, count]) => [id, (character.stock[id] ?? 0) + count])), allowPurchases: false });
+  const steps = plan && productionQueueSteps(plan);
+  if (plan?.missing.length) return status('以下装备缺少可自动完成的制作路线：{items}', {
+    items: plan.missing.map(combatSupplyName).join(' · ')
+  });
+  if (!steps?.length) return status('部分推荐装备缺少材料或需要手动取得，无法自动制作。');
+  if (steps.length > maxQueueSteps || !steps.every(queueCanRun)) return status('制作计划超过队列上限，或包含当前无法运行的步骤。');
+  const summary = [...missing].map(([id, count]) => combatSupplyName(id) + ' × ' + fullNumber(count)).join(' · ');
+  const description = { items: summary, count: fullNumber(steps.length), time: formatXpDuration(plan.seconds / 3600) };
+  if (!confirm(t('开始为推荐装备备料并制作？{items}，共 {count} 步，预计 {time}。', description))) {
+    return status('已取消制作。');
+  }
+  combatView.crafting = true;
+  byId('combatGearCraft').disabled = true;
+  status('正在启动制作队列…');
+  try {
+    if (!await startQueue(steps, false)) status('制作队列未启动。');
+    else if (!byId('combatPage').hidden) location.hash = '#action-queue';
+  } finally {
+    combatView.crafting = false;
+    renderCombatGear();
+  }
+}
+
+async function equipRecommendedCombatGear() {
+  const search = combatView.gearSearch;
+  if (!search?.result || webMode || queueBusy() || combatView.equipping) return;
+  const { character } = combatView;
+  const { missing, changes } = recommendedCombatGearChanges(character, search.result.actor.combat.equipment);
+  if (missing.size || !changes.length) return;
+  if (!confirm(t('在游戏中穿戴这套推荐装备？攻击姿态、法术和食物需在游戏内选择。'))) return;
+  combatView.equipping = true;
+  search.actionStatus = t('正在连接游戏并穿戴装备…');
+  renderCombatGear();
+  try {
+    const { state } = await queueRequest('equip-combat', { characterId: character.characterId, equipment: changes });
+    const messages = {
+      equipped: '已穿戴推荐装备。游戏保存后可重新读取存档。',
+      'game-already-open': '游戏是单独打开的，请退出后再点穿戴，让工具启动游戏。',
+      'loadout-missing': '游戏仓库缺少推荐装备，请重新读取存档。',
+      'loadout-locked': '推荐装备或栏位的解锁条件尚未满足。',
+      busy: '请先停止战斗和行动队列，再穿戴装备。',
+      paused: '请先恢复游戏，再穿戴装备。',
+      'loadout-failed': '部分装备未能穿戴，请检查游戏里的装备栏和仓库空位。'
+    };
+    search.actionStatus = t(messages[state] ?? '暂时无法穿戴，请检查游戏连接和当前角色。');
+  } catch {
+    search.actionStatus = t('暂时无法穿戴，请检查游戏连接和当前角色。');
+  } finally {
+    combatView.equipping = false;
+    renderCombatGear();
+  }
+}
+
+function evaluateCombatGear(context, actor) {
+  const { model, spells, supplyRules, items } = combatView;
+  const { target, area, dungeon, options } = context;
+  if (dungeon) {
+    const { estimate, first, error } = dungeonCombatEstimate(dungeon, options, actor, false);
+    return { actor, estimate, attributes: first?.attributes, error };
+  }
+  const attributes = combatAttributes(model, actor, target, area, spells, supplyRules);
+  if (!(attributes?.perHour > 0) ||
+      !trainingRequirementsMet([...(target.requirements ?? []), ...(area.requirements ?? [])], actor, attributes.style, catalog)) {
+    return { attributes, error: '该配装无法估算此目标，请检查解锁、弹药和符文。' };
+  }
+  const stage = { character: actor, attributes, killsPerHour: attributes.perHour, target, area, spells, model };
+  const supplies = combatSupplies(stage, null, null, false, false);
+  if (!supplies) return { attributes, error: '请检查补给的消耗量和库存。' };
+  const estimate = estimateCombat(target, items, { ...options, ...stage, supplies: supplies.entries,
+    unknown: supplies.unknown, nextStage: state => combatAfterSupplies(stage, false, state, false) });
+  return { actor, estimate, attributes };
+}
+
+function* combatGearSeeds(character, gear) {
+  const { model, spells, supplyRules } = combatView;
+  const original = character.combat;
+  const bestFood = Object.entries(character.stock ?? {}).filter(([id, quantity]) => quantity > 0 && supplyRules[id]?.kind === 'food')
+    .sort(([a, countA], [b, countB]) => supplyRules[b].healing * countB - supplyRules[a].healing * countA)[0]?.[0];
+  const foods = [...new Set([original.food, bestFood].filter(Boolean))];
+  if (!original.food) foods.unshift(original.food);
+  yield original;
+  for (const food of foods) yield { ...original, food };
+  for (const weapon of gear.options.get('Weapon') ?? []) {
+    const type = baseCombatId(model.items[weapon.id].weapon?.Type);
+    const held = gear.equip(original.equipment, 'Weapon', weapon);
+    if (!type || !held) continue;
+    for (const stance of model.weaponTypes[type]?.stances ?? []) {
+      const attack = model.stances[stance];
+      const style = model.styles[attack?.style];
+      if (!style) continue;
+      const spellIds = style.UsesSpells ? Object.entries(spells).filter(([, spell]) =>
+        spell.trainable && spell.runes.every(({ id }) => character.stock[id] > 0) &&
+        trainingRequirementsMet(spell.requirements, character, attack.style, catalog)).map(([id]) => id) : [original.spell];
+      const styled = { ...original, stances: { ...original.stances, [type]: stance } };
+      const alternate = trainingGearSeed(held, gear.options, gear.equip, attack, model);
+      for (const arrows of trainingAmmoChoices(weapon, model, gear.options)) {
+        for (const set of [held, alternate]) {
+          const equipment = arrows ? gear.equip(set, 'Ammo', arrows) : set;
+          if (!equipment) continue;
+          for (const spell of spellIds) for (const food of foods) yield { ...styled, equipment, spell, food };
+        }
+      }
+    }
+  }
+}
+
+async function recommendCombatGear() {
+  clearTimeout(combatView.gearTimer?.id);
+  combatView.gearTimer = null;
+  if (byId('combatPage').hidden) return;
+  const context = combatGearContext();
+  if (!context) return;
+  const search = { key: combatGearContextKey(context), pending: true, message: '正在比较可用配装…' };
+  search.character = context.character;
+  search.profileKey = combatGearProfileKey(context.character);
+  combatView.gearSearch = search;
+  renderCombatGear(context);
+  try {
+    const { character } = context;
+    const recipes = byId('combatGearIncludeCraft').checked ? trainingCraftRecipes(catalog, character) : new Map();
+    const gear = trainingEquipment(catalog, character, recipes);
+    const prioritizeDuration = byId('combatGearPriority').value === 'duration';
+    const compare = (a, b) => (prioritizeDuration ? b.estimate.activeHours - a.estimate.activeHours : 0) ||
+      b.estimate.net - a.estimate.net || b.estimate.kills - a.estimate.kills ||
+      b.estimate.activeHours - a.estimate.activeHours;
+    const setupKey = combat => JSON.stringify([combat.equipment.map(({ id, slot, quantity }) => [slot, id, quantity]).sort(),
+      combat.stances, combat.spell, combat.food]);
+    const finalists = [];
+    const safe = entry => entry?.estimate?.kills > 0 && !entry.estimate.unknown && !entry.estimate.manualPause &&
+      !entry.estimate.phases.some(phase => phase.lethalHit);
+    const current = evaluateCombatGear(context, character);
+    search.baseline = current;
+    if (safe(current)) finalists.push(current);
+    const tried = new Map([[setupKey(character.combat), safe(current) ? current : null]]);
+    let evaluated = 0;
+    const consider = combat => {
+      const key = setupKey(combat);
+      if (tried.has(key)) return tried.get(key);
+      evaluated++;
+      const stock = combatGearStock(gear.owned, combat.equipment);
+      const result = evaluateCombatGear(context, { ...character, combat, stock });
+      if (!safe(result)) {
+        tried.set(key, null);
+        return null;
+      }
+      if (recipes.size) result.preparation = trainingCraftPlan(combat.equipment, character, gear.owned, recipes);
+      tried.set(key, result);
+      finalists.push(result);
+      finalists.sort(compare);
+      finalists.length = Math.min(finalists.length, 4);
+      return result;
+    };
+    const breathe = () => new Promise(resolve => setTimeout(resolve, 0));
+    const deadline = performance.now() + 4500;
+    let limited = false;
+    let nextYield = performance.now();
+    for (const combat of combatGearSeeds(character, gear)) {
+      if (performance.now() >= nextYield) {
+        await breathe();
+        if (combatView.gearSearch !== search) return;
+        nextYield = performance.now() + 16;
+      }
+      if (evaluated >= 360 || performance.now() >= deadline) {
+        limited = true;
+        break;
+      }
+      consider(combat);
+    }
+    for (const seed of [...finalists]) {
+      let best = seed;
+      for (const [slot, options] of gear.options) {
+        if (slot === 'Weapon' || slot === 'Ammo') continue;
+        for (const choice of options) {
+          if (performance.now() >= nextYield) {
+            await breathe();
+            if (combatView.gearSearch !== search) return;
+            nextYield = performance.now() + 16;
+          }
+          if (evaluated >= 700 || performance.now() >= deadline) {
+            limited = true;
+            break;
+          }
+          const equipment = gear.equip(best.actor.combat.equipment, slot, choice);
+          const result = equipment && consider({ ...best.actor.combat, equipment });
+          if (result && compare(result, best) < 0) best = result;
+        }
+        if (evaluated >= 700 || performance.now() >= deadline) break;
+      }
+    }
+    search.result = finalists[0];
+    search.message = search.result ? search.result === current ?
+      '已比较的配装中，当前配装最符合推荐目标。' : prioritizeDuration ?
+        '优先选择能持续更久的配装，再按净收益排序。' : '按所选时长比较，以下配装的预计净收益最高。' :
+      '已比较的配装中，没有兼顾击杀和生存的方案。';
+    search.limited = limited;
+  } catch (error) {
+    console.error(error);
+    search.message = '暂时无法估算推荐配装。';
+  } finally {
+    if (combatView.gearSearch === search) {
+      search.pending = false;
+      renderCombatGear();
+    }
+  }
 }
 
 function renderCombat() {
   if (!combatView) return;
+  byId('combatEndurance').hidden = true;
   if (byId('combatIncludeQuestLocations').checked !== combatView.includesQuests) renderCombatLocationOptions();
   const filter = byId('combatLocationFilter').value;
   if (filter !== combatView.locationFilter || byId('combatIncludeQuestLocations').checked !== combatView.includesQuests) filterCombatTargets();
@@ -1154,6 +1770,7 @@ function renderCombat() {
   const dungeon = combatView.dungeons.find(row => row.id === targetId);
   byId('combatRateMode').disabled = Boolean(dungeon);
   if (dungeon) {
+    renderCombatGear();
     if (byId('combatCompare').open) renderCombatComparison(dungeon);
     return renderDungeon(dungeon);
   }
@@ -1165,6 +1782,7 @@ function renderCombat() {
   areaChoice.replaceChildren(...areas.map(area => new Option(gameName(area), area.id)));
   const area = areas.find(row => row.id === previousArea) ?? areas[0];
   if (area) areaChoice.value = area.id;
+  renderCombatGear();
   if (byId('combatCompare').open) renderCombatComparison();
   byId('combatAreaField').hidden = areas.length < 2;
   byId('combatArea').textContent = !filter && areas.length === 1 ? gameName(area) : '';
@@ -1185,7 +1803,7 @@ function renderCombat() {
   sellInput.disabled = !collect;
   const result = byId('combatResult');
   const metrics = byId('combatMetrics');
-  const detail = result.querySelector('details');
+  const detail = byId('combatBreakdown');
   const status = byId('combatStatus');
   const manual = byId('combatRateMode').value === 'manual';
   const manualRate = byId('combatKillRate');
@@ -1218,13 +1836,14 @@ function renderCombat() {
   const canEstimate = encounterAvailable && !!supplies && Number.isFinite(killsPerHour) && killsPerHour > 0 &&
     (!manual || manualRate.checkValidity());
   const options = canEstimate ? {
-    ...context, supplies: supplies.entries,
+    ...context, supplies: supplies.entries, unknown: supplies.unknown,
     nextStage: state => combatAfterSupplies(context, manual, state)
   } : null;
   renderCombatExperience(attributes, target, options);
   const valid = encounterAvailable && !!supplies && Number.isFinite(killsPerHour) && byId('combatOptions').checkValidity();
   metrics.hidden = detail.hidden = !valid;
   if (!valid) {
+    byId('combatOverviewRisk').hidden = true;
     metrics.replaceChildren();
     status.textContent = t(!encounterAvailable ? '当前角色尚未解锁该战斗地点或目标。' :
       !manual && attributes?.immune ? '目标免疫当前攻击方式。' :
@@ -1244,9 +1863,10 @@ function renderCombat() {
     sell: sellInput.checked,
     keep: new Set([...kept, ...locked]),
     supplies: supplies.entries,
+    unknown: supplies.unknown,
     nextStage: state => combatAfterSupplies(context, manual, state)
   });
-  renderCombatRewards(estimate, locked, collect);
+  renderCombatRewards(estimate, locked, collect, false, supplies.entries);
   const plan = combatExperiencePlan(character, attributes, target, estimate, combatView.model,
     combatXpModifiers(combatView.model, catalog));
   renderCombatLevelGains(character, character?.characterId ? [
@@ -1271,18 +1891,46 @@ function renderCombat() {
   ].filter(Boolean).join(' · ');
 }
 
-function renderCombatRewards(estimate, locked, collect, dungeon = false) {
+function renderCombatRewards(estimate, locked, collect, dungeon = false, supplies = []) {
   const { items, kept } = combatView;
   const sellInput = byId('combatSell');
   const metrics = byId('combatMetrics');
+  const risk = byId('combatOverviewRisk');
+  const lethal = estimate.phases.some(phase => phase.lethalHit);
+  risk.hidden = !lethal;
+  if (lethal) risk.textContent = t('有致命伤害风险');
+  const endurance = byId('combatEndurance');
+  const first = [...estimate.expired, ...(estimate.limit ? [[estimate.limit, estimate.activeHours]] : [])]
+    .filter(([id]) => id !== 'Hitpoints').sort((a, b) => a[1] - b[1])[0];
+  const food = supplies.find(row => row.food);
+  const foodExhausted = food && (estimate.expired.find(([id]) => id === food.id)?.[1] ??
+    (estimate.limit === food.id ? estimate.activeHours : undefined));
+  const foodUsed = food && estimate.costs.find(row => row.id === food.id)?.quantity;
+  const details = [
+    lethal ? t('有可能在自动进食前被击杀') :
+      estimate.manualPause ? t('包含需要手动继续的副本阶段') :
+      !estimate.phases.length || estimate.unknown || estimate.phases.some(phase =>
+        !phase.attributes?.enemy || phase.attributes.effectsPartial ||
+        phase.encounters?.some(row => row.attributes.effectsPartial)) ? t('生存时长无法完整确认') :
+      estimate.limit || estimate.plannedHours < byId('combatHours').valueAsNumber ?
+        t('预计可持续 {time}', { time: formatXpDuration(estimate.activeHours) }) : t('预计可挂满设定时长'),
+    first && t('最先耗尽：{item}（约 {time}）', { item: combatSupplyName(first[0]), time: formatXpDuration(first[1]) }),
+    foodExhausted != null ? t('食物预计可用 {time}', { time: formatXpDuration(foodExhausted) }) :
+      foodUsed > 0 && t('期间预计消耗 {count} 份食物', { count: fullNumber(Math.ceil(foodUsed)) })
+  ].filter(Boolean);
+  endurance.hidden = false;
+  endurance.textContent = details.join(' · ');
   metrics.replaceChildren(...[
-    ['预计净收益', estimate.net], ['预计到手 GP', estimate.payout],
-    ['净 GP/小时', estimate.netPerHour], [dungeon ? '预计通关次数' : '预计击杀数', estimate.kills]
+    ['预计净收益', formatGp(estimate.net)],
+    [dungeon ? '预计通关次数' : '预计击杀数', fullNumber(estimate.kills)],
+    ['预计行动时长', formatXpDuration(estimate.activeHours)],
+    ['净 GP/小时', fullNumber(estimate.netPerHour)]
   ].map(([label, value]) => {
     const field = create('div', t(label));
-    field.append(create('strong', fullNumber(value)));
+    field.append(create('strong', value));
     return field;
   }));
+  byId('combatPayout').textContent = t('预计到手 GP') + ' · ' + fullNumber(estimate.payout);
   byId('combatGold').textContent = t('直接 GP {value}', { value: fullNumber(estimate.direct) });
   byId('combatDropsTable').hidden = !estimate.drops.length;
   byId('combatDrops').replaceChildren(...estimate.drops.map(drop => {
@@ -1408,6 +2056,7 @@ function dungeonCombatEstimate(dungeon, options, character = combatView.characte
       const stage = forecast(combatStageCharacter(context, { ...state, killsByMonster }, supplyRules), state.expired);
       return stage.error ? null : stage;
     } });
+  estimate.manualPause = waves.some(({ enemy }) => enemy.pauseOnSpawn);
   return { first, estimate };
 }
 
@@ -1416,6 +2065,7 @@ function renderDungeon(dungeon) {
   const result = byId('combatResult');
   const status = byId('combatStatus');
   const unavailable = message => {
+    byId('combatOverviewRisk').hidden = true;
     status.textContent = t(message);
     renderCombatLevelGains(character, status.textContent);
   };
@@ -1459,6 +2109,7 @@ function renderDungeon(dungeon) {
   byId('combatBreakdown').hidden = false;
   status.textContent = [
     t('单次预计 {time}', { time: formatDuration(first.hoursPerClear, true) }),
+    estimate.manualPause && t('包含需要手动继续的副本阶段，预计耗时未计入等待。'),
     first.encounters.some(row => row.attributes.effectsApplied) && t('已按期望值计入特殊攻击和区域效果。'),
     first.encounters.some(row => row.attributes.effectsPartial) && t('部分复杂效果仍为近似估算。'),
     estimate.limit === 'Hitpoints' ? t('生命值不足以继续战斗') :
@@ -1469,7 +2120,7 @@ function renderDungeon(dungeon) {
     estimate.unknown && t('净收益尚未扣除消耗量未知的补给'),
     estimate.phases.some(phase => phase.lethalHit) && t('敌人可能在自动进食前击杀角色，当前收益按存活估算。')
   ].filter(Boolean).join(' · ');
-  renderCombatRewards(estimate, locked, collect, true);
+  renderCombatRewards(estimate, locked, collect, true, first.supplies);
   const fights = dungeonExperienceFights(character, estimate, model);
   renderCombatLevelGains(character, t('副本经验按预计完整通关和各波敌人估算。'),
     skill => fights.reduce((xp, { count, plan }) => xp + plan.completedFights(skill, count), 0));

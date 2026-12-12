@@ -13,6 +13,44 @@ const targets = new Map([
 ]);
 const steps = [...targets.keys()].map(key => ({ key, minutes: 10 }));
 
+test('Slayer presets require a connected game, serialize with queues and reject malformed swaps', async () => {
+  let online = false;
+  const calls = [];
+  const runner = createActionRunner({ connected: () => online, send: async (op, payload) => {
+    calls.push([op, payload.characterId, payload.token]);
+    return op === 'slayer-probe' ? '{"reason":"matched"}' : 'changed';
+  } }, targets);
+  const id = 'a'.repeat(32), token = 'B'.repeat(64);
+  assert.equal((await runner.slayerPreset(id)).state, 'game-closed');
+  online = true;
+  await assert.rejects(runner.slayerPreset(id, 'bad'), /invalid-queue/);
+  const probe = runner.slayerPreset(id);
+  assert.throws(() => runner.start(steps, 'Test'), /busy/);
+  assert.equal((await probe).preset.reason, 'matched');
+  assert.equal((await runner.slayerPreset(id, token)).state, 'changed');
+  assert.deepEqual(calls, [['slayer-probe', id, undefined], ['slayer-swap', id, token]]);
+});
+
+test('equipping validates the loadout, waits for the selected save and blocks queue starts while pending', async () => {
+  const requests = [];
+  const runner = createActionRunner({ connect: async () => {}, send: async (name, payload) => {
+    requests.push({ name, payload });
+    return requests.length === 1 ? 'character-loading' : 'equipped';
+  } }, targets, { items: { IronSword: {} }, wait: async () => {} });
+  const id = '1'.repeat(32);
+  await assert.rejects(runner.equipCombat([{ slot: 'Weapon', id: 'MissingItem', quantity: 1 }], id), /invalid-queue/);
+  const equipment = [{ slot: 'Weapon', id: 'IronSword', quantity: 1 }];
+  const result = runner.equipCombat(equipment, id, 'hash');
+  assert.throws(() => runner.start(steps, 'Player', false), /busy/);
+  assert.equal(await result, 'equipped');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].name, 'equip-combat');
+  assert.equal(requests[0].payload.characterId, id);
+  assert.deepEqual(requests[0].payload.equipment, equipment);
+  assert.equal(requests[0].payload.lease, requests[1].payload.lease);
+  assert.equal(runner.active(), false);
+});
+
 test('a queue blocked by an independently opened game can resume after an explicit restart', async () => {
   const calls = [];
   const runner = createActionRunner({
@@ -327,6 +365,26 @@ test('queue accepts crafting, stock and spending goals, including zero remaining
   await turn();
   assert.deepEqual(sent.map(row => row.goal), [...goals, undefined]);
   assert.equal(sent.at(-1).minutes, 0);
+  assert.equal(runner.status().state, 'completed');
+});
+
+test('a fishing completion goal waits for the game counter before advancing', async () => {
+  const fishing = 'Fishing:ShallowPools';
+  const replies = ['started', 'running:-1:130:150', 'running:-1:149:150', 'completed', 'started', 'completed'];
+  const starts = [];
+  const samples = [];
+  const runner = createActionRunner({ connect: async () => {}, send: async (operation, payload) => {
+    if (operation === 'start') starts.push(payload);
+    return replies.shift();
+  } }, targets, { wait: async () => {
+    const current = runner.status();
+    if (current.stepKey === fishing && current.current !== undefined) samples.push([current.current, starts.length]);
+  } });
+  runner.start([{ key: fishing, minutes: 0, goal: { type: 'recipes', value: 150 } }, steps[0]], 'Player', false);
+  await turn();
+  assert.deepEqual(starts[0].goal, { type: 'recipes', value: 150 });
+  assert.deepEqual(samples, [[130, 1], [149, 1]]);
+  assert.equal(starts[1].skill, 'Woodcutting');
   assert.equal(runner.status().state, 'completed');
 });
 

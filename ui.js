@@ -105,6 +105,7 @@ function manualProfile() {
 }
 
 function configureProfile(data, automatic = false) {
+  recordQueueSnapshot(data);
   const edits = characterEdits(data);
   profile = { ...data, levels: { ...data.levels, ...edits.levels }, stock: { ...data.stock, ...edits.stock },
     bonuses: edits.bonuses, confirmed: [...edits.confirmed], excluded: [...edits.excluded],
@@ -124,8 +125,10 @@ function renderProfile(keepCount = false, automatic = false) {
     combat: () => updateCombat(profile),
     production: renderProduction,
     queue: refreshActionQueue,
+    compatibility: renderCompatibility,
     statistics: () => { void renderStatistics(); },
     quests: () => { if (!byId('questsPage').hidden) renderQuest(); },
+    drops: renderDropChance,
     mastery: () => { if (!byId('masteryPage').hidden) renderMastery(); }
   };
   for (const [section, render] of Object.entries(sections)) {
@@ -240,41 +243,70 @@ function scheduleIdlePlan(actor, options, useStock) {
   clearTimeout(idlePlanTimer);
   if (byId('rankPage').hidden) return;
   const panel = byId('idleBestPlan');
-  panel.hidden = !actor.characterId;
-  if (panel.hidden) return;
+  panel.hidden = false;
   const hours = Math.min(options.hours, options.offlineCap);
   const { date, name, combat, ...loadout } = actor;
-  const key = JSON.stringify([loadout, hours, useStock, options.sell, options.sellSpecial, options.includeRisky, [...keptDrops].sort()]);
+  const filtered = byId('idleScope').value === 'filtered';
+  const key = JSON.stringify([loadout, hours, useStock, options.sell, options.sellSpecial, options.includeRisky, [...keptDrops].sort(),
+    filtered && [byId('filter').value, byId('search').value], uiLocale()]);
+  const matches = action => !filtered || idleActionMatches(action);
   const status = byId('idleBestPlanStatus');
   const list = byId('idleBestPlanSteps');
   const controls = byId('idleBestPlanQueue');
-  function render(plan, direct) {
-    const chain = plan && (!direct || plan.net > direct.net);
+  const notice = byId('idleBestPlanQueueNotice');
+  function render(plan, direct, filler) {
+    const chain = plan && (!direct || plan.net + (filler?.net ?? 0) > direct.net);
     status.textContent = !chain && !direct ? t('在所选时长和库存下暂无可行方案。') : t(
       '{item} · 净收益 {gold} · 耗时 {time} · 材料成本 {materials}', {
         item: chain ? gameName(catalog.items[plan.item]) : gameName(direct.action),
-        gold: formatGp(chain ? plan.net : direct.net), time: formatDuration(chain ? plan.seconds / 3600 : direct.activeHours, true),
-        materials: formatGp(chain ? plan.materials + plan.goldCost : direct.materialCost + direct.goldCost)
+        gold: formatGp(chain ? plan.net + (filler?.net ?? 0) : direct.net),
+        time: formatDuration(chain ? plan.seconds / 3600 + (filler?.activeHours ?? 0) : direct.activeHours, true),
+        materials: formatGp(chain ? plan.materials + plan.goldCost + (filler?.materialCost ?? 0) + (filler?.goldCost ?? 0) :
+          direct.materialCost + direct.goldCost)
       });
-    list.replaceChildren(...(chain ? plan.steps.map(step => create('li', productionStepName(step) + ' · ' +
-      formatDuration(step.seconds / 3600, true))) : []));
+    list.replaceChildren(...(chain ? [
+      ...plan.steps.map(step => create('li', productionStepName(step) + ' · ' + formatDuration(step.seconds / 3600, true))),
+      ...(filler ? [create('li', gameName(filler.action) + ' · ' + formatDuration(filler.activeHours, true))] : [])
+    ] : []));
     controls.replaceChildren();
-    if (chain || direct) controls.append(queuePlanControl(chain ? productionQueueSteps(plan) : idleQueueSteps(direct)));
+    notice.replaceChildren();
+    if (actor.characterId && (chain || direct)) {
+      const steps = chain ? productionQueueSteps(plan) : idleQueueSteps(direct);
+      if (chain && steps.length && filler) steps.push(...idleQueueSteps(filler));
+      const control = queuePlanControl(steps);
+      notice.append(control.querySelector('small'));
+      controls.append(control);
+    }
   }
-  if (idlePlanCache?.key === key) return render(idlePlanCache.plan, idlePlanCache.direct);
+  if (idlePlanCache?.key === key) return render(idlePlanCache.plan, idlePlanCache.direct, idlePlanCache.filler);
   status.textContent = t('正在比较同等时长的方案…');
   list.replaceChildren();
   controls.replaceChildren();
+  notice.replaceChildren();
   idlePlanTimer = setTimeout(() => {
     if (byId('rankPage').hidden) return;
     try {
-      const direct = rank(catalog, actor, { ...options, metric: 'net' })[0];
+      const direct = rank(catalog, actor, { ...options, metric: 'net' }).find(row => matches(row.action));
       const index = productionView.index;
-      const plan = options.sell ? planProduction(catalog, actor, index, null, hours, useStock, productionCycle,
+      const plans = actor.characterId && options.sell ? planProduction(catalog, actor, index, null, hours, useStock, productionCycle,
         { sellByproducts: true, keptItems: keptDrops, sellFishingSpecial: options.sellSpecial })
-        .find(row => row.net > 0 && !keptDrops.has(row.item) && !actor.keep?.includes(row.item)) : null;
-      idlePlanCache = { key, plan, direct };
-      render(plan, direct);
+        .filter(row => row.net > 0 && !keptDrops.has(row.item) && !actor.keep?.includes(row.item) &&
+          matches(row.steps.at(-1).action)).slice(0, 6) : [];
+      let plan, filler;
+      for (const candidate of plans) {
+        const remaining = hours - candidate.seconds / 3600;
+        const stock = { ...actor.stock };
+        for (const [id, amount] of candidate.bankUsed) stock[id] = Math.max(0, (stock[id] ?? 0) - Math.ceil(amount));
+        const currencies = { ...actor.currencies, GoldPieces: Math.max(0, (actor.currencies?.GoldPieces ?? 0) - candidate.goldCost) };
+        const next = remaining >= 1 / 60 ? rank(catalog, { ...actor, stock, currencies },
+          { ...options, metric: 'net', hours: remaining }).find(row => matches(row.action)) : null;
+        if (!plan || candidate.net + (next?.net ?? 0) > plan.net + (filler?.net ?? 0)) {
+          plan = candidate;
+          filler = next;
+        }
+      }
+      idlePlanCache = { key, plan, direct, filler };
+      render(plan, direct, filler);
     } catch (error) {
       console.error(error);
       status.textContent = t('暂时无法比较完整产线。');
@@ -321,32 +353,6 @@ function keepDrop() {
   input.focus();
 }
 
-function showWinner(winner, sell) {
-  const { action, net, payout, netPerHour, payoutPerHour, activeNetPerHour, materialCost, direct, sales } = winner;
-  byId('winnerName').textContent = [skillName(action.skill, catalog.skills), gameName(action), actionArea(action)].filter(Boolean).join(' · ');
-  byId('metrics').replaceChildren(...[
-    ['预计净收益', net], ['预计到手 GP', payout], ['整段平均净 GP／小时', netPerHour],
-    ['行动中净 GP／小时', activeNetPerHour], ['整段平均到手 GP／小时', payoutPerHour]
-  ].map(([label, value]) => {
-    const field = create('div', t(label));
-    field.append(create('strong', fullNumber(value)));
-    return field;
-  }));
-  byId('winnerDetail').textContent = [
-    t('直接 GP {value}', { value: fullNumber(direct) }),
-    ...(sell ? [t('出售收入 {value}', { value: fullNumber(sales) })] : []),
-    t('材料原值 {value}', { value: fullNumber(materialCost) }),
-    t('{value} 次', { value: fullNumber(winner.cycles) }),
-    winner.limit ? t('约 {time}后用完{item}', { time: formatDuration(winner.activeHours), item: limitName(winner) })
-      : t('预计行动 {time}', { time: formatDuration(winner.activeHours) })
-  ].join(' · ');
-  const previous = byId('winnerSources').querySelector('details');
-  const details = incomeSources(winner);
-  details.dataset.action = action.id;
-  details.open = previous?.dataset.action === action.id && previous.open;
-  byId('winnerSources').replaceChildren(details);
-}
-
 function incomeSources(result) {
   const details = create('details', undefined, 'income-sources');
   details.append(create('summary', t('收益来源')));
@@ -390,17 +396,20 @@ function incomeSources(result) {
   return details;
 }
 
-function renderResults() {
-  const expanded = new Set([...byId('rows').querySelectorAll('details[open]')].map(item => item.dataset.action));
+function idleActionMatches(action) {
+  if (!action) return false;
   const skill = byId('filter').value;
   const text = byId('search').value.trim().toLowerCase();
-  const matches = results.filter(({ action }) => (!skill || skill === action.skill) &&
+  return (!skill || skill === action.skill) &&
     (!text || [action.id, action.name, action.area, catalog.skills[action.skill], skillName(action.skill, catalog.skills),
       gameName(action), actionArea(action),
       ...Object.values(action.names ?? {}), ...Object.values(action.areaNames ?? {})]
-      .some(value => value?.toLowerCase().includes(text))));
-  byId('winner').hidden = !matches.length;
-  if (matches.length) showWinner(matches[0], byId('sell').checked);
+      .some(value => value?.toLowerCase().includes(text)));
+}
+
+function renderResults() {
+  const expanded = new Set([...byId('rows').querySelectorAll('details[open]')].map(item => item.dataset.action));
+  const matches = results.filter(({ action }) => idleActionMatches(action));
   byId('empty').hidden = !!matches.length;
   byId('empty').textContent = t(results.length ? '当前筛选没有匹配项。' : '没有正收益方案。检查技能等级、库存或出售选项。');
   byId('ranking').hidden = !matches.length;
@@ -852,41 +861,138 @@ function setAction(include) {
   queuePreferences();
 }
 
+function comparisonTable(headings, rows) {
+  const table = create('table', undefined, 'insight-table');
+  const header = table.createTHead().insertRow();
+  for (const name of headings) header.append(create('th', t(name)));
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) row.insertCell().append(value ?? '—');
+  }
+  return table;
+}
+
+function initMobileNavigation() {
+  const query = matchMedia('(max-width: 780px)');
+  const navigation = document.querySelector('.side-panel > .page-nav');
+  const sidebar = navigation.parentElement;
+  const links = [...navigation.querySelectorAll('a')];
+  const primary = new Set(['rankLink', 'queueLink', 'combatLink']);
+  const groups = [
+    ['挂机管理', ['rank', 'queue', 'combat']],
+    ['成长规划', ['xp', 'shop', 'mastery', 'quests']],
+    ['资源规划', ['production', 'itemLookup', 'dropChance']],
+    ['其他', ['statistics', 'feedbackCredits']]
+  ].map(([name, ids]) => {
+    const section = create('details', undefined, 'nav-section');
+    section.open = true;
+    const heading = create('summary', name);
+    heading.dataset.navGroup = name;
+    section.append(heading);
+    const members = ids.map(id => byId(id + 'Link'));
+    for (const link of members) link.addEventListener('click', () => { section.open = true; });
+    return { section, members };
+  });
+  for (const [selector, icon] of [['#upgradeAnalysis summary', 'shopLink'], ['#queueReport summary', 'statisticsLink'],
+    ['#dropRanking h3', 'dropChanceLink'], ['.queue-run-header h2', 'queueLink']]) {
+    document.querySelector(selector).prepend(byId(icon).querySelector('svg').cloneNode(true));
+  }
+  const pages = byId('mobilePages');
+  const more = byId('mobilePagesOpen');
+  const toolbox = byId('mobileTools');
+  const workspaceTools = byId('workspaceTools');
+  const otherPages = byId('mobileOtherPages');
+  function fitLayout() {
+    if (query.matches) {
+      navigation.prepend(...links.filter(link => primary.has(link.id)));
+      for (const { section, members } of groups) {
+        const secondary = members.filter(link => !primary.has(link.id));
+        if (!secondary.length) {
+          section.remove();
+          continue;
+        }
+        section.append(...secondary);
+        otherPages.append(section);
+      }
+      toolbox.append(workspaceTools);
+    } else {
+      if (pages.open) pages.close();
+      if (toolbox.open) toolbox.close();
+      for (const { section, members } of groups) {
+        section.append(...members);
+        section.querySelector('summary').textContent = t(section.querySelector('summary').dataset.navGroup);
+        if (members.some(link => link.getAttribute('aria-current') === 'page')) section.open = true;
+        navigation.insertBefore(section, more);
+      }
+      sidebar.append(workspaceTools);
+    }
+  }
+  for (const [dialog, opener, closer] of [
+    [pages, more, byId('mobilePagesClose')],
+    [toolbox, byId('mobileToolsOpen'), byId('mobileToolsClose')]
+  ]) {
+    opener.addEventListener('click', () => dialog.showModal());
+    closer.addEventListener('click', () => dialog.close());
+  }
+  for (const link of links) link.addEventListener('click', event => {
+    if (!query.matches || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (pages.open) pages.close();
+    requestAnimationFrame(() => {
+      window.scrollTo(0, 0);
+      const heading = byId(link.id.replace(/Link$/, 'Page'))?.querySelector('h1');
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      }
+    });
+  });
+  query.addEventListener('change', fitLayout);
+  fitLayout();
+}
+
 async function init() {
+  initMobileNavigation();
   preferences = await get('preferences').catch(() => ({}));
   uiLanguage = requestedLanguage ?? supportedLanguage(preferences.language) ?? uiLanguage;
   experienceSection = preferences.fields?.xpSection === 'combat' ? 'combat' : 'skills';
-  if (!location.hash && ['#combat', '#shop', '#quests', '#mastery', '#experience', '#ranking-page', '#production', '#statistics', '#action-queue', '#item-lookup', '#auto-slayer', '#feedback-credits'].includes(preferences.page)) {
+  if (!location.hash && ['#combat', '#shop', '#quests', '#mastery', '#experience', '#ranking-page', '#production', '#statistics', '#action-queue', '#item-lookup', '#feedback-credits'].includes(preferences.page)) {
     history.replaceState(null, '', preferences.page);
   }
   initTheme();
   function showPage() {
     const requested = { '#shop': 'shop', '#quests': 'quests', '#mastery': 'mastery', '#experience': 'xp', '#combat': 'combat', '#production': 'production',
-      '#statistics': 'statistics', '#action-queue': 'queue', '#item-lookup': 'itemLookup', '#auto-slayer': 'autoSlayer',
+      '#statistics': 'statistics', '#action-queue': 'queue', '#item-lookup': 'itemLookup', '#drop-chance': 'dropChance',
       '#feedback-credits': 'feedbackCredits' }[location.hash.split('/')[0]] ?? 'rank';
     const page = requested === 'feedbackCredits' && !feedbackCredits ? 'rank' : requested;
+    const wasShop = !byId('shopPage').hidden;
     showExperienceSection();
-    for (const key of ['rank', 'xp', 'shop', 'combat', 'autoSlayer', 'quests', 'mastery', 'production', 'statistics', 'queue', 'itemLookup', 'feedbackCredits']) {
+    for (const key of ['rank', 'xp', 'shop', 'combat', 'quests', 'mastery', 'production', 'statistics', 'queue', 'itemLookup', 'dropChance', 'feedbackCredits']) {
       byId(key + 'Page').hidden = key !== page;
       const link = byId(key + 'Link');
       if (key === page) {
         link.setAttribute('aria-current', 'page');
         byId('activePage').textContent = t({ rank: '挂机收益', xp: '经验收益', shop: '商店升级', combat: '战斗收益',
-          autoSlayer: '自动屠杀',
           quests: '任务材料', mastery: '精通任务', production: '连锁产线', statistics: '数据统计', queue: '行动列队', itemLookup: '物品检索',
-          feedbackCredits: '反馈鸣谢' }[page]);
+          dropChance: '掉落估算', feedbackCredits: '反馈鸣谢' }[page]);
       } else link.removeAttribute('aria-current');
     }
-    if (page === 'autoSlayer') void refreshAutoSlayer();
+    byId('mobilePagesOpen').classList.toggle('current', !['rank', 'queue', 'combat'].includes(page));
+    const section = byId(page + 'Link')?.closest('.nav-section');
+    if (section) section.open = true;
     if (page === 'xp' && experienceSection === 'combat') updateCombatTraining();
     if (page === 'xp' && experienceSection === 'skills') renderExperience();
+    if (wasShop !== (page === 'shop') && byId('upgradeAnalysis').open) refreshUpgradeActions();
     if (page === 'itemLookup') syncItemLookupHash();
+    if (page === 'dropChance') syncDropChanceHash();
     if (page === 'feedbackCredits') {
       renderFeedbackCredits();
       refreshFeedbackCredits();
     }
     if (page === 'rank' && profile && productionView) calculate(true);
     if (page === 'combat') scheduleCombatRecommendation();
+    combatView?.resetSlayer?.();
+    if (combatView) renderCombatGear();
     if (page === 'mastery') renderMastery();
   }
   for (const [id, section] of [['xpSkillsButton', 'skills'], ['xpCombatButton', 'combat']]) {
@@ -900,6 +1006,8 @@ async function init() {
   }
   function localizeControls() {
     applyLanguage();
+    for (const heading of document.querySelectorAll('[data-nav-group]')) heading.textContent = t(heading.dataset.navGroup);
+    if (lastQueueReport) renderQueueReport(profile?.characterId);
     for (const option of byId('save').querySelectorAll('[data-selected-file-name]')) {
       option.textContent = t('{name}（手动选择）', { name: option.dataset.selectedFileName });
     }
@@ -997,6 +1105,7 @@ async function init() {
     initQuests(catalog.questGuide);
     initMastery();
     initItemLookup();
+    initDropChance();
     const shopLoad = get('shop').then(shop => {
       initShop(shop, catalog.items);
       if (profile) updateShop(profile);
@@ -1009,6 +1118,9 @@ async function init() {
     restorePreferences();
     profile ??= manualProfile();
     initActionQueue(catalog);
+    initQueueSharing();
+    initBankLayoutSharing();
+    initCompatibility();
     initIdleDurations();
     localizeControls();
     for (const input of document.querySelectorAll('[data-suggestions]')) initSuggestions(input);
@@ -1036,8 +1148,8 @@ async function init() {
     for (const button of document.querySelectorAll('[data-hours]')) {
       button.addEventListener('click', () => applyIdleDuration(byId('hours'), Number(button.dataset.hours)));
     }
-    for (const id of ['filter', 'search']) {
-      byId(id).addEventListener('input', () => { showCount = 15; renderResults(); });
+    for (const id of ['filter', 'search', 'idleScope']) {
+      byId(id).addEventListener('input', () => { showCount = 15; calculate(true); });
     }
     byId('more').addEventListener('click', () => { showCount += 30; renderResults(); });
     byId('save').addEventListener('change', () => loadProfile());

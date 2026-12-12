@@ -18,6 +18,31 @@ const items = { bar: { price: 30 }, ore: { price: 2 } };
 const catalog = actions => ({ items, actions, xpActions: actions });
 const options = { hours: 1, metric: 'xp', sell: true };
 
+test('action and production timers preserve whole actions at floating-point boundaries', () => {
+  const instant = { ...recipe, seconds: 0.1, costs: [] };
+  const data = catalog([instant]);
+  const hours = 0.7 / 3600;
+  const [ranked] = rank(data, profile, { ...options, hours });
+  const [produced] = planProduction(data, profile, indexProduction(data), 'bar', hours, true, productionCycle);
+  assert.equal(ranked.cycles, 7);
+  assert.equal(produced.quantity, 7);
+  const slightlyLonger = { ...instant, seconds: 1.001 };
+  assert.equal(rank(catalog([slightlyLonger]), profile, { ...options, hours: 1 / 3600 }).length, 0);
+});
+
+test('reward and XP counters agree at a whole combat completion boundary', () => {
+  const target = { id: 'enemy', gold: 10, drops: [], levels: { Hitpoints: 4 } };
+  const attributes = { stanceId: 'slash', interval: 1000, prayerXpPerKill: 6, hitsPerKill: 30 };
+  const model = { stances: { slash: { xpPerDamage: { Attack: 1 } } } };
+  const saved = { slayerTasks: [{ monster: 'enemy', remaining: 100 }] };
+  const estimate = estimateCombat(target, {}, { hours: 0.7, killsPerHour: 90, attributes, supplies: [] });
+  const plan = combatExperiencePlan(saved, attributes, target, estimate, model, () => () => 0);
+  assert.equal(estimate.kills, 63);
+  assert.equal(estimate.net, 630);
+  assert.equal(plan.total('Slayer'), plan.completedFights('Slayer', 63));
+  assert.equal(estimateCombat(target, {}, { hours: 0.7 - 0.000001, killsPerHour: 90, supplies: [] }).kills, 62);
+});
+
 test('item lookup excludes junk only at fishing locations with a guaranteed base catch', () => {
   const spots = [
     { Id: 'Guaranteed', DisplayName: 'Guaranteed', FishChance: 1 },
@@ -297,6 +322,12 @@ test('quantity production queues budget whole crafts once per producing step and
   };
   const goals = steps => steps.map(({ key, goal }) => [key, goal.value]);
 
+  const mine = { ...step('mine', 10, ['ore', 10]), seconds: 70 };
+  const smelt = { ...step('smelt', 10, ['bar', 10], [['ore', 10]]), seconds: 50 };
+  assert.deepEqual(goals(context.productionQueueSteps({
+    item: 'bar', quantity: 10, seconds: 120, budgetSeconds: 120, steps: [mine, smelt]
+  })), [['mine', 10], ['smelt', 10]]);
+
   // One sword with a 50% doubling chance: one craft is enough, so the chain needs one bar, not two.
   assert.deepEqual(goals(context.productionQueueSteps({ item: 'sword', targetQuantity: 1, steps: [
     step('mine', 1, ['ore', 1]), step('smelt', 1, ['bar', 1], [['ore', 1]]), step('smith', 1, ['sword', 1.5], [['bar', 1]])
@@ -351,6 +382,21 @@ test('quantity production queues budget whole crafts once per producing step and
     ] });
   context.recipeGoalAvailable = () => false;
   assert.deepEqual(shop.map(({ key, goal }) => [key, goal.value]), [['jointShop', 1], ['press', 2], ['smith', 1]]);
+});
+
+test('saved fishing priority changes catch probabilities without multiplying them by item quantity', () => {
+  const action = { ...recipe, skill: 'Fishing', kind: 'Fishing', minSeconds: 3, maxSeconds: 3,
+    costs: [], rewards: [], fishChance: .8, junk: 'junk', fish: [['ore', 2, .5, 2, 2], ['bar', 1, .5, 1, 1]],
+    special: [['ring', 1, .0002]] };
+  const actor = { ...profile, levels: { Fishing: 10 }, fishingPriorities: { test: 'ore' } };
+  const dropOdds = new Map();
+  const result = require('../rank.js').evaluate(action, actor, catalog([action]),
+    { hours: 1, seconds: 3600, production: true, dropOdds });
+  assert.equal(result.seconds, 3);
+  assert.equal(dropOdds.get('action:ore'), .64);
+  assert.equal(dropOdds.get('action:bar'), .24);
+  assert.ok(Math.abs(dropOdds.get('drop:junk') - .12) < 1e-12);
+  assert.equal(dropOdds.get('drop:ring'), .0002);
 });
 
 test('quantity buffers use the selected product rather than random byproducts or skill type', () => {
@@ -472,6 +518,12 @@ test('ranching counts the current herd production and food spent during the sele
   assert.equal(row.sales, 120);
   assert.equal(row.materialCost, 4);
   assert.equal(row.net, 116);
+  const pen = { ...action, id: 'Ranching:Plot', land: 'plot' };
+  const [xpRow] = rank({ ...data, xpActions: [pen] }, { ...actor, stock: { ore: 2 } }, options);
+  assert.equal(xpRow.xp, 14);
+  assert.equal(xpRow.materialCost, 4);
+  assert.equal(xpRow.limit, '');
+  assert.ok(xpRow.planXp(15).hours > 1);
 });
 
 test('herblore can use firemaking products and pays preparation once per batch', () => {
@@ -829,6 +881,10 @@ test('combat save samples are invalidated by changed combat levels or permanent 
   assert.equal(measuredCombatRate(before, snapshot(10, 120000)).perHour, 300);
   assert.equal(measuredCombatRate(before, snapshot(10, 120000, { Attack: 2 })), null);
   assert.equal(measuredCombatRate(before, snapshot(10, 120000, {}, { upgrade: 1 })), null);
+  const after = snapshot(10, 120000);
+  Object.assign(before.combat.totals, { usageTracked: true, supplies: { arrow: 10, rune: 12 } });
+  Object.assign(after.combat.totals, { usageTracked: true, supplies: { arrow: 2, rune: 15 } });
+  assert.deepEqual(measuredCombatRate(before, after).usage, { rune: 90 });
 });
 
 test('a partly bought shop upgrade stays visible when filtering to pending purchases', () => {

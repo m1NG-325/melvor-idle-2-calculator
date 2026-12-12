@@ -397,7 +397,9 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     let bestCycles;
     const fastest = { rate: null, alternatives: false };
     function search(strategy) {
-      const maximum = model.seconds > 0 ? Math.floor(budget / model.seconds) : preview ? 1 : Number.MAX_SAFE_INTEGER;
+      let maximum = model.seconds > 0 ? Math.floor(budget / model.seconds) : preview ? 1 : Number.MAX_SAFE_INTEGER;
+      if (model.seconds > 0 && Number.isSafeInteger(maximum) &&
+          enough(budget, model.seconds * (maximum + 1))) maximum++;
       const tested = new Map();
       function assess(cycles) {
         if (cycles < 1 || cycles > maximum) return false;
@@ -981,7 +983,13 @@ function stockAwareProductionSteps(steps, plan) {
 
 function productionQueueSteps(plan, withStock = true) {
   if (!plan) return [];
-  if (plan.targetQuantity == null) return productionTimedQueueSteps(plan);
+  if (plan.targetQuantity == null) {
+    const dependent = plan.steps.some((step, index) => step.output.some(({ id }) =>
+      plan.steps.slice(index + 1).some(next => next.used.some(input => !input.currency && input.id === id))));
+    if (!dependent) return productionTimedQueueSteps(plan);
+    // Preserve the per-step resource targets instead of rounding an upstream producer's duration down.
+    return productionQueueSteps({ ...plan, targetQuantity: plan.sacrifice ? 0 : Math.floor(plan.quantity) }, withStock);
+  }
   const consumedTarget = plan.steps.reduce((total, step) => total + step.used.reduce((used, row) =>
     used + (!row.currency && row.id === plan.item ? row.quantity : 0), 0), 0);
   let remaining = plan.targetQuantity + Math.ceil(consumedTarget);
@@ -1057,7 +1065,7 @@ function productionQueueSteps(plan, withStock = true) {
       // crafts for the largest, and passes its own extra inputs back.
       let cycles = step.cycles;
       for (const row of outputs) cycles = Math.max(cycles, roundUp(step.cycles * (row.quantity + settle(index, row)) / row.quantity));
-      if (recipeGoalAvailable(actionQueue.targets.get(step.action?.id)) && Number.isInteger(step.cycles)) {
+      if (productionRecipeGoalAvailable(actionQueue.targets.get(step.action?.id)) && Number.isInteger(step.cycles)) {
         jointCycles[index] = cycles;
         passBack(step, cycles);
       }
@@ -1086,7 +1094,7 @@ function productionQueueSteps(plan, withStock = true) {
     }
     const output = products.find(row => row.id === plan.item);
     if (output) remaining = Math.max(0, remaining - Math.floor(output.quantity));
-    if (recipeGoalAvailable(target) && Number.isInteger(step.cycles)) {
+    if (productionRecipeGoalAvailable(target) && Number.isInteger(step.cycles)) {
       const product = products.length === 1 ? products[0] : null;
       const more = product?.quantity > 0 ? extra[index] ?? 0 : 0;
       const cycles = jointCycles[index] ?? (more > 0 ? Math.max(step.cycles, roundUp(step.cycles * (product.quantity + more) / product.quantity)) : step.cycles);
@@ -1097,6 +1105,10 @@ function productionQueueSteps(plan, withStock = true) {
       ({ key, sourceIndex: index, minutes: Math.min(maxQueueMinutes, minutes - part * maxQueueMinutes) }));
   });
   return withStock && plan.stockTargets ? stockAwareProductionSteps(rows, plan) : rows.map(({ sourceIndex, extraOutput, ...step }) => step);
+}
+
+function productionRecipeGoalAvailable(target) {
+  return recipeGoalAvailable(target) && !['Fishing', 'Mining', 'Woodcutting'].includes(target?.skill);
 }
 
 function renderProductionDetail(plan) {
@@ -1111,7 +1123,9 @@ function renderProductionDetail(plan) {
   let queueNotice = '';
   if (!queueButton.disabled && plan.targetQuantity == null) {
     const minutes = queueSteps.reduce((sum, step) => sum + step.minutes, 0);
-    queueNotice = t('队列按整分钟执行，合计 {time}。各步骤到时切换。', { time: formatDuration(minutes / 60) });
+    queueNotice = queueSteps.some(step => step.goal) ?
+      t('备料步骤达到目标后才切换，实际总时长可能超过所选时长。') :
+      t('队列按整分钟执行，合计 {time}。各步骤到时切换。', { time: formatDuration(minutes / 60) });
   } else if (!queueButton.disabled && plan.reservePercent > 0) {
     queueNotice = t('含备料的预计产量为 {expected}，队列目标为 {target}。耗时和收益按预计产量计算。', {
       expected: expectedQuantity(plan.quantity), target: fullNumber(plan.targetQuantity)

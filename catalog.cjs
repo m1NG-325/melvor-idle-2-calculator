@@ -59,6 +59,12 @@ function makeCombatTargets(data, items, attacks) {
   const average = entry => (entry.MinQuantity + entry.MaxQuantity) / 2;
   function rewards(source) {
     const quantities = new Map();
+    const noDrop = new Map();
+    const chanceOfPositiveQuantity = ({ MinQuantity: min, MaxQuantity: max }) =>
+      max > 0 ? (min > 0 ? 1 : max / (max - min + 1)) : 0;
+    function roll(id, chance) {
+      noDrop.set(id, (noDrop.get(id) ?? 0) + Math.log1p(-Math.max(0, Math.min(1, chance))));
+    }
     function add(entry, probability) {
       const id = localId(entry.Item);
       const quantity = average(entry) * probability;
@@ -66,15 +72,27 @@ function makeCombatTargets(data, items, attacks) {
         quantities.set(id, (quantities.get(id) ?? 0) + quantity);
       }
     }
-    for (const entry of source?.FixedItems ?? []) add(entry, 1);
+    for (const entry of source?.FixedItems ?? []) {
+      add(entry, 1);
+      roll(localId(entry.Item), chanceOfPositiveQuantity(entry));
+    }
     for (const { Chance, Table } of source?.ItemTables ?? []) {
       if (!Array.isArray(Table)) continue;
       const weight = Table.reduce((sum, entry) => sum + entry.Weight, 0);
-      if (weight > 0) for (const entry of Table) add(entry, Chance * entry.Weight / weight);
+      if (!(weight > 0)) continue;
+      const tableChances = new Map();
+      for (const entry of Table) {
+        const id = localId(entry.Item);
+        const chance = Chance * entry.Weight / weight;
+        add(entry, chance);
+        tableChances.set(id, (tableChances.get(id) ?? 0) + chance * chanceOfPositiveQuantity(entry));
+      }
+      for (const [id, chance] of tableChances) roll(id, chance);
     }
     const gold = (source?.FixedCurrencies ?? []).reduce((sum, entry) =>
       entry.Currency === GOLD ? sum + average(entry) : sum, 0);
-    return { gold, drops: Array.from(quantities, ([id, perKill]) => ({ id, perKill })) };
+    return { gold, drops: Array.from(quantities, ([id, perKill]) =>
+      ({ id, perKill, chance: -Math.expm1(noDrop.get(id) ?? 0) })) };
   }
   const enemies = new Map((data.Objects.Enemy ?? []).map(enemy => [enemy.Id, {
       id: enemy.Id, name: enemy.DisplayName, areas: areasByEnemy.get(enemy.Id) ?? [], ...rewards(enemy.Drops),
@@ -314,7 +332,7 @@ function makeCatalog(data) {
     const foodModifiers = foodSkill ? persistentModifiers(food.Bonuses.Modifiers) : [];
     return [item.Id, {
       name: item.DisplayName.Singular, price: item.SellsFor?.Currency === GOLD ? item.SellsFor.Quantity : 0,
-      ...(tool ? { skillTool: { slotType: localId(tool.FitsInSlot), requirements: requirements(tool.Requirements),
+      ...(tool ? { skillTool: { slotType: localId(tool.FitsInSlot), requirements: requirements(tool.Requirements), stackable: Boolean(tool.CanEquipQuantity),
         consumable: Boolean(tool.CanEquipQuantity || tool.ConsumesOn?.length) } } : {}),
       ...(modifiers.length ? { modifiers } : {}),
       ...(skillCharges ? { skillCharges } : {}),

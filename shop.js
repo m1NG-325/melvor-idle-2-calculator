@@ -124,6 +124,12 @@ function initShop(shop, items) {
     choices: { purchase: new Set(), resource: new Set() } };
   const categoryControls = new Map();
   const selectAll = byId('shopSelectAll');
+  byId('upgradeAnalysis').addEventListener('toggle', refreshUpgradeActions);
+  byId('upgradeRun').addEventListener('click', compareUpgrades);
+  byId('upgradeAction').addEventListener('change', compareUpgrades);
+  byId('upgradeOrder').addEventListener('change', () => {
+    if (shopView.upgradeRows) renderUpgradeRows(shopView.upgradeRows);
+  });
 
   function refreshSelection() {
     selectAll.checked = selected.size === categoryNames.size;
@@ -180,12 +186,18 @@ function initShop(shop, items) {
 function updateShop(character) {
   if (!shopView) return;
   shopView.character = character;
+  shopView.analysisGroups = undefined;
   renderShop();
 }
 
 function renderShop() {
   const { shop, items, categoryNames, selected, character } = shopView;
   if (!character) return;
+  const analysisGroups = [...selected].join(',');
+  if (shopView.analysisGroups !== analysisGroups) {
+    shopView.analysisGroups = analysisGroups;
+    refreshUpgradeActions();
+  }
   const scope = byId('shopScope').value;
   const purchases = byId('shopPurchaseFilter');
   purchases.disabled = !character.purchases;
@@ -422,6 +434,156 @@ function addShoppingQueue() {
   if (!appendQueuePlan(steps)) notice.textContent = t('队列最多可添加 200 步。');
 }
 
+function upgradeCost(upgrade) {
+  let cost = 0;
+  for (const row of upgrade.costs) {
+    const price = row.type === 'currency' ? (row.id === 'GoldPieces' ? 1 : undefined) : catalog.items[row.id]?.price;
+    if (!Number.isFinite(price)) return;
+    cost += row.quantity * price;
+  }
+  return cost;
+}
+
+function upgradeActions(character) {
+  return catalog.actions.filter(action => unlocked(action, character) && !['ShopPurchase', 'ItemUpgrade'].includes(action.kind));
+}
+
+function refreshUpgradeActions() {
+  const panel = byId('upgradeAnalysis');
+  if (!shopView?.character) return;
+  shopView.analysisVersion = (shopView.analysisVersion ?? 0) + 1;
+  shopView.upgradeRows = null;
+  byId('upgradeResults').replaceChildren();
+  byId('upgradeBaseline').hidden = true;
+  if (!panel.open || byId('shopPage').hidden) return;
+  const select = byId('upgradeAction');
+  const previous = select.value || shopView.paybackAction;
+  const actions = upgradeActions(shopView.character);
+  select.replaceChildren(...actions.map(action => new Option([skillName(action.skill, catalog.xpSkills), gameName(action)].join(' · '), action.id)));
+  if (actions.some(row => row.id === previous)) select.value = previous;
+  byId('upgradeRun').disabled = !actions.length || !shopView.character.characterId;
+  if (shopView.analysisRan && !byId('upgradeRun').disabled) {
+    void compareUpgrades();
+    return;
+  }
+  byId('upgradeSummary').textContent = t('按所选商店分类比较已解锁升级，材料按售价折算，队列按完整一轮估算');
+}
+
+function queueUpgradeDuration(steps, actor) {
+  if (!steps.length) return;
+  const forecast = queueForecast(steps, actor, catalog, actionQueue.targets);
+  if (forecast.every(row => !row.blocked && !row.uncertain && Number.isFinite(row.seconds))) {
+    return forecast.reduce((total, row) => total + row.seconds, 0);
+  }
+}
+
+async function compareUpgrades() {
+  const { character, shop, selected } = shopView;
+  const action = catalog.actions.find(row => row.id === byId('upgradeAction').value);
+  if (!action || !character?.characterId) return;
+  shopView.analysisRan = true;
+  shopView.upgradeRows = null;
+  byId('upgradeResults').replaceChildren();
+  const version = shopView.analysisVersion = (shopView.analysisVersion ?? 0) + 1;
+  const summary = byId('upgradeSummary');
+  summary.textContent = t('正在对比升级…');
+  const steps = structuredClone(actionQueue.steps);
+  const settings = { hours: 1, seconds: 3600, sell: true, sellSpecial: true, keptDrops: new Set(character.keep ?? []), includeRisky: true };
+  const before = evaluate(action, character, catalog, settings);
+  const duration = queueUpgradeDuration(steps, character);
+  const baseline = byId('upgradeBaseline');
+  const queueTime = Number.isFinite(duration) ? formatXpDuration(duration / 3600) :
+    t(steps.length ? '有步骤耗时未定' : '未添加步骤');
+  baseline.replaceChildren(...[
+    ['当前每小时净收益', Number.isFinite(before?.activeNetPerHour) ? formatGp(before.activeNetPerHour) : '—'],
+    ['当前每小时经验', Number.isFinite(before?.activeXpPerHour) ? decimals.format(before.activeXpPerHour) : '—'],
+    ['当前队列每轮耗时', queueTime]
+  ].map(([label, value]) => {
+    const card = create('div', t(label));
+    card.append(create('strong', value));
+    return card;
+  }));
+  baseline.hidden = false;
+  const results = [];
+  let lastYield = performance.now();
+  for (const upgrade of shop.upgrades) {
+    const bought = character.purchases?.[upgrade.id] ?? 0;
+    if (!selected.has(upgrade.group) || bought >= upgrade.target || !catalog.shopModifiers?.[upgrade.id]) continue;
+    const gate = shopVisibility(upgrade, character, bought > 0);
+    if (gate.state !== 'visible' || !gate.unlocked) continue;
+    if (performance.now() - lastYield > 25) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (version !== shopView.analysisVersion) return;
+      lastYield = performance.now();
+    }
+    const actor = { ...character, purchases: { ...character.purchases, [upgrade.id]: bought + 1 } };
+    const after = evaluate(action, actor, catalog, settings);
+    const profit = after?.activeNetPerHour - before?.activeNetPerHour;
+    const xp = after?.activeXpPerHour - before?.activeXpPerHour;
+    const saved = duration > 0 ? duration - queueUpgradeDuration(steps, actor) : NaN;
+    if (!(Math.abs(profit) >= .01 || Math.abs(xp) >= .01 || Math.abs(saved) >= 1)) continue;
+    const cost = upgradeCost(upgrade);
+    const payback = profit >= .01 && cost != null ? cost / profit : Infinity;
+    results.push({ upgrade, cost, profit, xp, saved, payback });
+  }
+  shopView.upgradeRows = results;
+  renderUpgradeRows(results);
+}
+
+function renderUpgradeRows(results) {
+  const summary = byId('upgradeSummary');
+  const sort = byId('upgradeOrder').value;
+  const score = row => sort === 'payback' ? -row.payback : Number.isFinite(row[sort]) ? row[sort] : -Infinity;
+  results.sort((a, b) => score(b) - score(a) || a.upgrade.id.localeCompare(b.upgrade.id));
+  const change = value => Number.isFinite(value) ? (value > 0 ? '+' : '') + decimals.format(value) : '—';
+  const rows = results.map(({ upgrade, cost, profit, xp, saved, payback }) => [gameName(upgrade),
+    cost == null ? '—' : formatGp(cost), change(profit), change(xp), Number.isFinite(payback) ? formatXpDuration(payback) : '—',
+    Number.isFinite(saved) ? (saved < 0 ? '−' : '') + formatXpDuration(Math.abs(saved) / 3600) : '—']);
+  summary.textContent = rows.length ? t('仅列出有可测变化的升级，按购买一次比较，不扣除购买所用库存') : t('当前行动和队列暂无可量化的升级收益');
+  byId('upgradeResults').replaceChildren(...(rows.length ? [comparisonTable(['升级', '折算成本', '每小时净收益增量', '每小时经验增量', '回本时间', '队列节省时间'], rows)] : []));
+}
+
+function shopPaybackControl(upgrade) {
+  const character = shopView.character;
+  const control = create('div', undefined, 'inputs shop-payback');
+  const label = create('label', t('按行动估算回本'));
+  const select = create('select');
+  const actionLabel = action => [skillName(action.skill, catalog.xpSkills), gameName(action)].join(' · ');
+  const actions = upgradeActions(character);
+  select.replaceChildren(new Option(t('请选择用于估算的行动'), ''),
+    ...actions.map(action => new Option(actionLabel(action), action.id)));
+  if (shopView.paybackAction && actions.some(action => action.id === shopView.paybackAction)) select.value = shopView.paybackAction;
+  const notice = create('p', '', 'muted');
+  notice.setAttribute('role', 'status');
+  const update = () => {
+    const action = actions.find(row => row.id === select.value);
+    shopView.paybackAction = select.value;
+    if (!action) { notice.textContent = ''; return; }
+    const settings = { hours: 1, seconds: 3600, sell: true, sellSpecial: true, keptDrops: new Set(character.keep ?? []), includeRisky: true };
+    const before = evaluate(action, character, catalog, settings);
+    const purchases = { ...character.purchases, [upgrade.id]: (character.purchases?.[upgrade.id] ?? 0) + 1 };
+    const after = evaluate(action, { ...character, purchases }, catalog, settings);
+    if (!Number.isFinite(before?.activeNetPerHour) || !Number.isFinite(after?.activeNetPerHour)) {
+      notice.textContent = t('此行动缺少可比较的收益，请检查库存。');
+      return;
+    }
+    const extra = after.activeNetPerHour - before.activeNetPerHour;
+    if (!(extra >= 0.01)) {
+      notice.textContent = t('按此行动估算，购买一次没有增加每小时净收益。');
+      return;
+    }
+    const cost = upgradeCost(upgrade) ?? false;
+    notice.textContent = t('购买一次预计每小时多赚 {value}', { value: formatGp(extra) }) + ' · ' +
+      (cost !== false ? t('按金币和材料售价折算，约 {time} 回本', { time: formatXpDuration(cost / extra) }) :
+        t('含无法折算金币的成本，暂不估算回本时间。'));
+  };
+  select.addEventListener('change', update);
+  label.append(select);
+  control.append(label, notice);
+  update();
+  return control;
+}
+
 function renderShopPurchase({ upgrade, remaining, purchased, visibility }, expanded, showPurchased, showPending) {
   const detail = create('details');
   detail.dataset.resource = 'purchase:' + upgrade.id;
@@ -460,6 +622,13 @@ function renderShopPurchase({ upgrade, remaining, purchased, visibility }, expan
   }
   table.append(header, body);
   uses.append(table);
+  if (showPending && remaining && shopView.character.characterId && catalog.shopModifiers?.[upgrade.id]?.length) {
+    const addPayback = () => {
+      if (detail.open && !uses.querySelector('select')) uses.append(shopPaybackControl(upgrade));
+    };
+    detail.addEventListener('toggle', addPayback);
+    addPayback();
+  }
   detail.append(summary, uses);
   return detail;
 }
@@ -546,6 +715,14 @@ function renderShopResource(resource, expanded, showPurchased, showPending) {
       name.append(create('small', status, visibility.state === 'hidden' ? 'gold' : undefined));
     }
     if (requirements.length) name.append(create('small', requirements.join(' · ')));
+    if (showPending && remaining && shopView.character.characterId && catalog.shopModifiers?.[upgrade.id]?.length) {
+      const payback = create('details');
+      payback.append(create('summary', t('按行动估算回本')));
+      payback.addEventListener('toggle', () => {
+        if (payback.open && !payback.querySelector('select')) payback.append(shopPaybackControl(upgrade));
+      });
+      name.append(payback);
+    }
     const category = categoryNames.get(upgrade.group);
     const section = localizedName(upgrade.sectionNames, upgrade.section);
     const location = category === section ? category : category + ' › ' + section;

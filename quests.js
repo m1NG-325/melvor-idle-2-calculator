@@ -83,6 +83,7 @@ function questSourceLabel(where) {
     offering: '星界献祭 · {name}'
   }[where.kind];
   const path = questSourcePath(where);
+  if (where.completion) return path + ' · ' + t('整轮完成奖励');
   return prefix ? t(prefix, { name: path }) : path;
 }
 
@@ -117,6 +118,10 @@ function questSourceRequirementMet(req, character = profile) {
       return character.questProgress ? meetsRequirements([req], character) : null;
     case 'ToolbeltItemEquipped':
       return character.equipped?.[req.skill]?.includes(req.item) ?? null;
+    case 'EquipmentItemEquipped':
+      return character.combat?.equipment?.some(row => row.id === req.item) ?? null;
+    case 'EnemyStatistic':
+      return character.combat?.totals?.kills ? (character.combat.totals.kills[req.statisticTarget] ?? 0) >= req.statisticValue : null;
     case 'MasteryGuildRank':
       return character.ranks?.[req.skill]?.includes(req.rank) ?? null;
     case 'AstrologyMajorNodeUnlocked':
@@ -137,7 +142,11 @@ function questSourceRequirementText(req) {
     const stage = questSourceStage(req.quest, req.questStep);
     return stage ? t('任务阶段限定') + ' · ' + stage : t('任务阶段限定');
   }
-  if (req.type === 'ToolbeltItemEquipped' && req.item) return t('需要装备 {item}', { item: questItem(req.item) });
+  if (['ToolbeltItemEquipped', 'EquipmentItemEquipped'].includes(req.type) && req.item) return t('需要装备 {item}', { item: questItem(req.item) });
+  if (req.type === 'EnemyStatistic') return t('击败 {item} × {quantity}', {
+    item: gameName(catalog.combatTargets?.find(row => row.id === req.statisticTarget)) ?? req.statisticTarget,
+    quantity: fullNumber(req.statisticValue)
+  });
   return productionRestrictionText({ type: 'requirement', clause: [req] }, catalog);
 }
 
@@ -264,17 +273,16 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
   const canPlan = objective?.kind === 'submit' && profile?.characterId && remaining > 0;
   if (canPlan || queueOptions.length) {
     const controls = create('div', undefined, 'inputs quest-queue-actions');
-    const picker = create('select');
-    picker.setAttribute('aria-label', t('加入列队的行动'));
-    if (canPlan) picker.append(new Option(t('自动规划备料产线'), 'materials'));
-    for (const [index, { label }] of queueOptions.entries()) picker.append(new Option(label, index));
+    const choices = [...(canPlan ? [{ label: t('自动规划备料产线') }] : []), ...queueOptions];
+    const picker = choices.length > 1 ? create('select') : null;
     const status = create('small', '', 'muted');
     const button = queueButton('一键加入行动列队', () => {
-      let steps = queueOptions[+picker.value]?.step ? [queueOptions[+picker.value].step] : [];
-      if (picker.value === 'materials') {
+      const { step } = choices[picker?.selectedIndex ?? 0];
+      let steps = step ? [step] : [];
+      if (!step) {
         const plan = planProduction(catalog, profile, productionView.index, null, 0, true, productionCycle,
           { shopping: new Map([[item, objective.quantity]]) });
-        if (!plan.missing.length) steps = productionQueueSteps(plan);
+        if (plan && !plan.missing.length) steps = productionQueueSteps(plan);
       }
       const skills = actionQueue.status.skills ?? catalog.queueSkills;
       if (!steps.length || !steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill))) {
@@ -283,8 +291,13 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
         status.textContent = t(queueBusy() ? '挂机中，队列已锁定。' : '队列最多可添加 200 步。');
       }
     });
-    picker.addEventListener('change', () => { status.textContent = ''; });
-    controls.append(picker, button);
+    if (picker) {
+      picker.setAttribute('aria-label', t('加入列队的行动'));
+      picker.append(...choices.map(({ label }, index) => new Option(label, index)));
+      picker.addEventListener('change', () => { status.textContent = ''; });
+      controls.append(picker);
+    }
+    controls.append(button);
     controls.append(status);
     container.append(controls);
   }
@@ -318,7 +331,7 @@ function questObjectiveProgress(objective, savedTask, completed) {
   return { remaining: quantity };
 }
 
-function renderQuestObjective(objective, savedTask, completed) {
+function questObjectiveLabel(objective) {
   const { kind, item, currency, target, skill, quantity, variant, style } = objective;
   const labels = {
     submit: '交付 {item} × {quantity}', collect: '通过指定行动获得 {item} × {quantity}',
@@ -331,8 +344,13 @@ function renderQuestObjective(objective, savedTask, completed) {
   };
   const name = item ? questItem(item) : currency ? shopCurrencyName(currency) : questName(target) ?? t('未知名称');
   const what = [name, questName(variant)].filter(Boolean).join(' · ');
+  return t(labels[kind], { item: what, quantity: fullNumber(quantity ?? 0) });
+}
+
+function renderQuestObjective(objective, savedTask, completed) {
+  const { kind, item, skill, style } = objective;
   const card = create('div', undefined, 'quest-objective');
-  card.append(create('h3', t(labels[kind], { item: what, quantity: fullNumber(quantity ?? 0) })));
+  card.append(create('h3', questObjectiveLabel(objective)));
   const { remaining, note } = questObjectiveProgress(objective, savedTask, completed);
   if (note) card.append(create('p', note, 'quest-objective-progress'));
   if (style) card.append(create('p', t('需使用 {style} 战斗', {
@@ -347,6 +365,78 @@ function renderQuestObjective(objective, savedTask, completed) {
   return card;
 }
 
+function renderQuestRoute(quest, activeStep, savedQuest) {
+  const panel = byId('questRoute');
+  panel.hidden = !quest || !profile?.characterId;
+  if (panel.hidden) return;
+  const prerequisites = [];
+  const visited = new Set();
+  function visit(entry) {
+    if (visited.has(entry.id)) return;
+    visited.add(entry.id);
+    for (const clause of requirementClauses(entry.requirementGroups ?? [])) {
+      if (clause.some(req => questSourceRequirementMet(req) === true)) continue;
+      if (clause.length === 1 && clause[0].type === 'QuestComplete') {
+        const prior = questGuide.quests.find(row => row.id === clause[0].quest);
+        if (prior) visit(prior);
+      }
+      prerequisites.push([...new Set(clause.map(questSourceRequirementText))].join(' / '));
+    }
+  }
+  if (savedQuest?.status !== 3) visit(quest);
+  const list = create('ol');
+  for (const condition of new Set(prerequisites)) list.append(create('li', condition));
+  let steps = [];
+  if (activeStep >= 0) {
+    const next = quest.steps[activeStep];
+    const saved = savedQuest.steps[next.id];
+    const index = next.tasks.findIndex(task => saved.tasks?.[task.id]?.status === 1);
+    const task = index >= 0 ? next.tasks[index] : next.tasks.find(row => saved.tasks?.[row.id]?.status !== 2);
+    if (task && saved.tasks?.[task.id]?.status !== 2) {
+      const shopping = new Map();
+      for (const objective of task.objectives) {
+        const progress = questObjectiveProgress(objective, saved.tasks?.[task.id], false);
+        if (!(progress.remaining > 0)) continue;
+        if (objective.kind === 'submit' && objective.item) {
+          shopping.set(objective.item, (shopping.get(objective.item) ?? 0) + objective.quantity);
+        }
+        const sources = objective.item ? questSourcesFor(objective.item, objective.skill) : objective.locations ?? [];
+        const row = create('li');
+        row.append(questObjectiveLabel(objective));
+        const where = sources.find(location => !questSourceRestrictions(location).length) ?? sources[0];
+        if (where) {
+          row.append(create('small', questSourceLabel(where), 'muted'));
+          appendQuestRestrictions(row, questSourceRestrictions(where));
+          appendQuestContainerOrigins(row, where);
+        }
+        if (!sources.some(location => location.actionId && actionQueue.targets.has(location.actionId)) &&
+            !(objective.kind === 'submit' && objective.item && productionView.index.producers.has(objective.item))) {
+          row.append(create('small', t('请在游戏内完成或查看目标要求。'), 'muted'));
+        }
+        list.append(row);
+      }
+      if (shopping.size && prerequisites.length === 0) {
+        const plan = planProduction(catalog, profile, productionView.index, null, 0, true, productionCycle,
+          { shopping, allowPurchases: false });
+        const prepared = plan && productionQueueSteps(plan);
+        if (prepared?.length && !plan.missing.length && prepared.every(validQueueStep)) steps = prepared;
+      }
+    }
+  }
+  list.className = 'quest-route-steps';
+  panel.replaceChildren(create('h2', t('解锁路线')), list.childElementCount ? list :
+    create('p', t(savedQuest?.status === 3 ? '已完成' : '暂无可列出的前置条件或当前目标。'), 'muted'));
+  if (steps.length) {
+    const preview = create('details');
+    const actions = create('ol');
+    actions.append(...steps.map(step => create('li', [queueLabel(actionQueue.targets.get(step.key)),
+      queueGoalLabel(step, true)].filter(Boolean).join(' · '))));
+    preview.append(create('summary', t('预览当前任务备料（{count} 步）', { count: fullNumber(steps.length) })),
+      actions, queuePlanControl(steps));
+    panel.append(preview);
+  }
+}
+
 function renderQuest() {
   if (!questGuide) return;
   questProjections = new Map();
@@ -359,6 +449,7 @@ function renderQuest() {
     questGuide.quests.find(row => progress?.[row.id]?.status !== 3) ?? questGuide.quests[0];
   const savedQuest = progress?.[quest?.id];
   const activeStep = quest?.steps.findIndex(step => savedQuest?.steps[step.id]?.status === 1) ?? -1;
+  renderQuestRoute(quest, activeStep, savedQuest);
   const container = byId('questSteps');
   const sameQuest = container.dataset.quest === quest?.id;
   const sameStep = container.dataset.activeStep === String(activeStep);

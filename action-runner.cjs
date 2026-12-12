@@ -8,8 +8,12 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   let controller;
   let queueTask;
   let restartTask;
+  let equipmentPending = false;
   let checkpoint;
   let activePlan;
+  let activeCharacterId;
+  let resuming;
+  let runStartedAt;
   let history = [];
   function record({ step, round, stepKey }, reason) {
     history = [...history.slice(-11), { step, round, stepKey, reason }];
@@ -48,7 +52,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         const min = type === 'remaining' ? 0 : 1;
         if (!['level', 'item', 'owned', 'spent', 'remaining', 'recipes'].includes(type) ||
             !Number.isInteger(value) || value < min || value > max ||
-            (type === 'recipes' && !definition.crafting) || (itemGoal && !items?.includes(item))) throw new Error('invalid-queue');
+            (type === 'recipes' && !definition.crafting && !['Fishing', 'Mining', 'Woodcutting'].includes(definition.skill)) ||
+            (itemGoal && !items?.includes(item))) throw new Error('invalid-queue');
         goal = itemGoal ? { type, value, item } : { type, value };
       }
       let skipWhenStock;
@@ -174,6 +179,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             const result = await sendWithRetry('start', { ...command, character, characterId, lease,
               ...(saveHash && { saveHash }) });
             if (result === 'started') {
+              runStartedAt ??= Date.now();
               started = ranStep = true;
               break;
             }
@@ -275,6 +281,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
       storeCheckpoint({ id: randomUUID(), steps, character, characterId, repeat,
         index: 0, round: 1, step: steps[0], ranStep: false, ...(!resolveCharacter && { saveHash }) });
     }
+    runStartedAt = undefined;
+    activeCharacterId = characterId;
+    resuming = Boolean(resume);
     controller = new AbortController();
     activePlan = steps.map(({ key, minutes, goal, loadout, skipWhenStock }) => ({ key, minutes, goal, loadout, skipWhenStock }));
     const { signal } = controller;
@@ -294,18 +303,19 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     status: (includePlan = false) => restartTask ? { state: 'restarting', skills: directQueueSkills } : {
       ...status, ...(history.length && { history }),
       ...(!controller && checkpoint && { resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId }),
-      ...(includePlan && activePlan && { plan: activePlan })
+      ...(includePlan && activePlan && { plan: activePlan, characterId: activeCharacterId, resuming }),
+      ...(includePlan && runStartedAt && { runStartedAt })
     },
-    active: () => Boolean(controller || restartTask),
+    active: () => Boolean(controller || restartTask || equipmentPending),
     restart: typeof bridge.restart === 'function' ? () => {
-      if (restartTask) throw new Error('busy');
+      if (restartTask || equipmentPending) throw new Error('busy');
       controller?.abort();
       restartTask = Promise.resolve(queueTask).then(() => bridge.restart(AbortSignal.timeout(100000)))
         .then(() => setStatus('game-restarted'), () => setStatus('restart-failed'))
         .finally(() => { restartTask = undefined; });
     } : undefined,
     resume(id, requestedCharacter, restartGame = false) {
-      if (controller || restartTask) throw new Error('busy');
+      if (controller || restartTask || equipmentPending) throw new Error('busy');
       if (!checkpoint || checkpoint.id !== id) throw new Error('queue-changed');
       if (restartGame && (status.state !== 'game-already-open' || !bridge.restart)) throw new Error('queue-changed');
       const { steps, character, repeat, characterId, saveHash } = checkpoint;
@@ -316,8 +326,46 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         resolveCharacter ? selected.saveHash : saveHash, checkpoint, restartGame);
     },
     start(steps, character, repeat, characterId, saveHash) {
-      if (controller || restartTask) throw new Error('busy');
+      if (controller || restartTask || equipmentPending) throw new Error('busy');
       return launch(normalizeSteps(steps, character), character, repeat, characterId, saveHash);
+    },
+    async slayerPreset(characterId, token = undefined) {
+      if (controller || restartTask || equipmentPending) throw new Error('busy');
+      if (token !== undefined && (typeof token !== 'string' || !/^[A-F0-9]{64}$/.test(token))) throw new Error('invalid-queue');
+      if (!bridge.connected()) return { state: 'game-closed' };
+      equipmentPending = true;
+      try {
+        const result = await bridge.send(token ? 'slayer-swap' : 'slayer-probe',
+          { characterId, lease: randomUUID(), token }, AbortSignal.timeout(6000), 5000);
+        if (!token && result?.startsWith('{')) return { state: 'ok', preset: JSON.parse(result) };
+        return { state: result };
+      } finally {
+        equipmentPending = false;
+      }
+    },
+
+    async equipCombat(equipment, characterId, saveHash) {
+      if (controller || restartTask || equipmentPending) throw new Error('busy');
+      if (!Array.isArray(equipment) || !equipment.length || equipment.length > 32 ||
+          !equipment.every(row => typeof row?.slot === 'string' && /^[A-Za-z0-9_]{1,80}$/.test(row.slot) &&
+            (row.id === null || typeof row.id === 'string' && Object.hasOwn(items, row.id) &&
+              Number.isSafeInteger(row.quantity) && row.quantity > 0 && row.quantity <= 2147483647)) ||
+          new Set(equipment.map(row => row.slot)).size !== equipment.length) throw new Error('invalid-queue');
+      equipmentPending = true;
+      try {
+        const signal = AbortSignal.timeout(90000);
+        await bridge.connect(signal);
+        const lease = randomUUID();
+        const payload = { characterId, lease, equipment: equipment.map(({ slot, id, quantity }) => ({ slot, id, quantity })),
+          ...(saveHash && { saveHash }) };
+        for (;;) {
+          const result = await bridge.send('equip-combat', payload, signal);
+          if (!['character-required', 'character-loading'].includes(result)) return result;
+          await wait(1200, undefined, { signal });
+        }
+      } finally {
+        equipmentPending = false;
+      }
     },
     cancel({ keepAction = false } = {}) {
       controller?.abort({ keepAction });

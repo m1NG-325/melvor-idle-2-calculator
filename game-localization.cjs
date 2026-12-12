@@ -16,7 +16,7 @@ const { readChineseNames } = require('./game-labels.cjs');
 const englishLocalePath = 'Locale/en_GB.po';
 const chineseLocalePath = 'Locale/zh_CN.po';
 const marker = /^# Calculator-zh-CN (?:r\d+ )?[a-f0-9]{32}\r?\n/m;
-const localizationRevision = 'r17';
+const localizationRevision = 'r18';
 const currentMarker = new RegExp('^# Calculator-zh-CN ' + localizationRevision + ' [a-f0-9]{32}\\r?\\n');
 const cookingDifficultyTemplates = [
   '[color=#E9DFC1]Your [color=#FFD16D]Proficiency[/color]: 0[/color]',
@@ -36,6 +36,34 @@ const ranchTooltips = Object.keys(ownTranslations).filter(text =>
   /^(?:Happy Animals, happy farm\.|\[ul\](?:Keep your animals fed every hour\.|Equals the \[b\]Maintenance\[\/b\]|Animals have needs & wants))/.test(text));
 const thievingRewardLabels = { Currency: '货币', Common: '普通', Rare: '稀有' };
 const thievingRewardValues = ['0.00%', '{0:P2}'];
+const availableAreaTexts = {
+  '0 Available': '0 处可用',
+  '{0:N0} Available': '{0:N0} 处可用',
+  '0个可用': '0 处可用',
+  '{0:N0}可用': '{0:N0} 处可用'
+};
+const expandedScenes = {
+  enemy_history_panel: { Clear: '清除' },
+  thieving_history_panel: { Clear: '清除' },
+  combat_area_category_button: availableAreaTexts,
+  select_combat_area_panel: availableAreaTexts,
+  sacrificial_anvil_description: {
+    'Gain 0.0x experience': '获得 0.0 倍经验',
+    'Gain {0:F1}x experience': '获得 {0:F1} 倍经验',
+    'Gain 0.0x item sale value': '获得 0.0 倍售价收益',
+    'Gain {0:F1}x item sale value': '获得 {0:F1} 倍售价收益'
+  },
+  rare_events_widget_view: { 'Rare Events': '稀有事件' },
+  hunting_animal_level_bonus_view: { 'Level 0': '等级 0', 'Level {0:N0}': '等级 {0:N0}' },
+  hunting_animal_experience_view: { Lvl: '等级', XP: '经验' },
+  tracker_experience_view: { 'Level 0': '等级 0', 'Level {0:n0}': '等级 {0:n0}', Level: '等级', '/hr': '/ 小时' },
+  hunting_journal_view: { Journal: '日志', 'Rare Species': '稀有品种', Collectables: '收藏品' },
+  hunting_journal_animal_view: { 'Best Trap': '最佳捕获' }
+};
+const combatDescriptionLabels = {
+  combat_area_category_button: 'DescriptionLabel',
+  select_combat_area_panel: 'CategoryDescription'
+};
 const formattedScenes = [
   ['interface_settings_view', ['Shop Category Order', 'Order skill categories in the Shop by the default skill order, or alphabetically']],
   ['cooking_difficulty_view', cookingDifficultyTemplates],
@@ -52,8 +80,6 @@ const formattedScenes = [
   ]],
   ['grants_skill_xp_row', ['[b][color=green]+0[/color] Skill XP[/b]', '[b][color=green]+{0:N0}[/color] Skill XP[/b]']],
   ['combat_active_view', ['Select an Area to get started.']],
-  ...['combat_area_category_button', 'select_combat_area_panel'].map(scene =>
-    [scene, ['0 Available', '{0:N0} Available']]),
   ['combat_tutorial', ['Magic & Elements', 'Magic Elements']],
   ['bank_tag_view', ['Double', 'Select all highlighted Items in this Tab']],
   ['item_notification', ['0 in Bank', '{0:N0} in Bank']],
@@ -188,10 +214,149 @@ function localizedSceneReplacements(exe, dictionary) {
       name === 'bank_tag_view' ? bankDictionary : sceneDictionary, templates, ownTranslations);
     return result ? [[scene, result]] : [];
   });
+  for (const [name, translations] of Object.entries(expandedScenes)) {
+    const scene = scenes.find(entry => entry.endsWith('-' + name + '.scn'));
+    if (!scene) continue;
+    const original = readPackedFile(exe, scene);
+    const result = expandSceneTranslations(original, translations);
+    const wrapped = combatDescriptionLabels[name] && wrapCombatDescription(result?.bytes ?? original, combatDescriptionLabels[name]);
+    if (wrapped) replacements.push([scene, { bytes: wrapped, count: (result?.count ?? 0) + 1 }]);
+    else if (result) replacements.push([scene, result]);
+  }
   const shopScene = scenes.find(entry => entry.endsWith('-shop_purchase_view.scn'));
   const shopDescription = shopScene && wrapShopDescription(readPackedFile(exe, shopScene));
   if (shopDescription) replacements.push([shopScene, shopDescription]);
   return replacements;
+}
+
+function packedSceneBodyOffset(source) {
+  if (source.length < 100 || source.toString('ascii', 0, 4) !== 'RSRC' ||
+      source.toString('ascii', source.length - 4) !== 'RSRC' ||
+      source.readUInt32LE(4) !== 0 || source.readUInt32LE(12) !== 4 ||
+      source.readUInt32LE(20) !== 6) return null;
+  let offset = 24;
+  const word = () => {
+    const value = source.readUInt32LE(offset);
+    offset += 4;
+    return value;
+  };
+  const string = () => {
+    const length = word();
+    const end = offset + length;
+    if (!length || end > source.length - 4 || source[end - 1] !== 0) throw new RangeError('Invalid scene string');
+    const value = source.toString('utf8', offset, end - 1);
+    offset = end;
+    return value;
+  };
+  try {
+    if (string() !== 'PackedScene' || word() !== 0 || word() !== 0) return null;
+    const flags = word();
+    if (flags & ~7) return null;
+    offset += 8 + 11 * 4;
+    for (let count = word(); count > 0; count--) string();
+    for (let count = word(); count > 0; count--) {
+      string();
+      string();
+      if (flags & 2) offset += 8;
+    }
+    let body = 0;
+    for (let count = word(); count > 0; count--) {
+      string();
+      const next = word();
+      if (word() !== 0 || next <= body) return null;
+      body = next;
+    }
+    if (body < offset) return null;
+    offset = body;
+    return string() === 'PackedScene' ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+function expandSceneTranslations(source, translations) {
+  // Only the final resource can grow without moving a resource directory offset.
+  const body = packedSceneBodyOffset(source);
+  if (body === null) return null;
+  const chunks = [];
+  let cursor = 0;
+  let count = 0;
+  for (let offset = body; offset + 8 < source.length - 4; offset++) {
+    if (source.readUInt32LE(offset) !== 5) continue;
+    const length = source.readUInt32LE(offset + 4);
+    const end = offset + 8 + length;
+    if (!length || end > source.length - 4 || source[end - 1] !== 0) continue;
+    const original = source.toString('utf8', offset + 8, end - 1);
+    const key = original.trimEnd();
+    if (!Object.hasOwn(translations, key) || Buffer.byteLength(original) + 1 !== length) continue;
+    const translation = translations[key];
+    if (translation === original || variables(key) !== variables(translation)) continue;
+    const value = Buffer.from(translation + '\0');
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(value.length);
+    chunks.push(source.subarray(cursor, offset + 4), size, value);
+    cursor = end;
+    offset = end - 1;
+    count++;
+  }
+  return count ? { bytes: Buffer.concat([...chunks, source.subarray(cursor)]), count } : null;
+}
+
+function wrapCombatDescription(source, label) {
+  const body = packedSceneBodyOffset(source);
+  if (body === null) return null;
+  const word = offset => source.readUInt32LE(offset);
+  // The _bundled dictionary serializes names, variants, then the node table.
+  const field = key => {
+    const end = source.indexOf(key + '\0', body);
+    const start = end - 8;
+    if (start < body || word(start) !== 5 || word(start + 4) !== key.length + 1) throw new RangeError('Unknown scene layout');
+    return start;
+  };
+  try {
+    const namesStart = field('names') + 14;
+    const variantsStart = field('variants');
+    const variants = variantsStart + 17;
+    const nodeCount = field('node_count');
+    const nodeTable = field('nodes') + 14;
+    if (word(namesStart) !== 34 || word(variants) !== 30 ||
+        word(nodeCount + 19) !== 3 || word(nodeTable) !== 32) return null;
+    const names = [];
+    let cursor = namesStart + 8;
+    for (let count = word(namesStart + 4); count > 0; count--) {
+      const length = word(cursor);
+      if (!length || cursor + 4 + length > variantsStart || source[cursor + 3 + length] !== 0) return null;
+      names.push(source.toString('utf8', cursor + 4, cursor + 3 + length));
+      cursor += 4 + length;
+    }
+    if (cursor !== variantsStart || nodeCount <= variants || nodeTable <= nodeCount) return null;
+    const nodeEnd = nodeTable + 8 + 4 * word(nodeTable + 4);
+    let property = null;
+    cursor = nodeTable + 8;
+    for (let count = word(nodeCount + 23); count > 0; count--) {
+      if (cursor + 24 >= nodeEnd || nodeEnd > source.length - 4) return null;
+      const target = names[word(cursor + 8)] === 'Label' && names[word(cursor + 12) & 0x3ffff] === label;
+      const properties = word(cursor + 20);
+      cursor += 24;
+      if (cursor + 8 * properties >= nodeEnd) return null;
+      for (let i = 0; i < properties; i++, cursor += 8) {
+        if (target && names[word(cursor)] === 'autowrap_mode') property = cursor + 4;
+      }
+      cursor += 4 + 4 * word(cursor);
+    }
+    if (cursor !== nodeEnd || property === null) return null;
+    const bytes = Buffer.from(source);
+    const variantCount = word(variants + 4);
+    if (word(property) === variantCount - 1 && word(nodeCount - 8) === 3 && word(nodeCount - 4) === 3) return null;
+    const smartWrap = Buffer.alloc(8);
+    smartWrap.writeUInt32LE(3, 0); // Godot binary integer variant.
+    smartWrap.writeUInt32LE(3, 4); // AUTOWRAP_WORD_SMART.
+    bytes.writeUInt32LE(variantCount, property);
+    bytes.writeUInt32LE(variantCount + 1, variants + 4);
+    return Buffer.concat([bytes.subarray(0, nodeCount), smartWrap, bytes.subarray(nodeCount)]);
+  } catch {
+    return null;
+  }
 }
 
 function wrapShopDescription(source) {
@@ -231,21 +396,35 @@ function translateBasePackage(bytes, dictionary) {
   const source = bytes.toString('utf8');
   const tokens = /"(?:[^"\\]|\\.)*"/gs;
   const directValue = /\s*:\s*("(?:[^"\\]|\\.)*")/ys;
+  const textArray = /\s*:\s*(\[(?:\s|,|"(?:[^"\\]|\\.)*")*\])/ys;
   const chunks = [];
   let cursor = 0;
   let count = 0;
-  for (const token of source.matchAll(tokens)) {
-    if (!displayFields.has(token[0].slice(1, -1))) continue;
-    directValue.lastIndex = token.index + token[0].length;
-    const match = directValue.exec(source);
-    if (!match) continue;
-    const key = JSON.parse(match[1]);
+  const replace = (literal, end) => {
+    const key = JSON.parse(literal);
     const translation = translatedText(key, dictionary);
-    if (!translation || translation === key) continue;
-    const end = directValue.lastIndex;
-    chunks.push(source.slice(cursor, end - match[1].length), JSON.stringify(translation));
+    if (!translation || translation === key) return;
+    chunks.push(source.slice(cursor, end - literal.length), JSON.stringify(translation));
     cursor = end;
     count++;
+  };
+  for (const token of source.matchAll(tokens)) {
+    if (token.index < cursor) continue;
+    const field = token[0].slice(1, -1);
+    const start = token.index + token[0].length;
+    if (displayFields.has(field)) {
+      directValue.lastIndex = start;
+      const match = directValue.exec(source);
+      if (match) replace(match[1], directValue.lastIndex);
+    } else if (field === 'CustomConditions') {
+      textArray.lastIndex = start;
+      const match = textArray.exec(source);
+      if (!match) continue;
+      const arrayStart = textArray.lastIndex - match[1].length;
+      for (const item of match[1].matchAll(tokens)) {
+        replace(item[0], arrayStart + item.index + item[0].length);
+      }
+    }
   }
   chunks.push(source.slice(cursor));
   return { bytes: Buffer.from(chunks.join('')), count };

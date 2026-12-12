@@ -2,5 +2,9 @@
   "Grain": "谷物",
   "Prime Woodcutter": "首席木匠",
   "首席木匠首席": "首席木匠",
+  "Tougher Combat Areas requiring Slayer Levels to access.": "达到指定屠杀者等级后开放",
+  "Best Trap": "最佳捕获",
+  "Unlock [b]{ConstellationName} Major Node {NodeName}[/b] in [img height=1.25em]{EntityIcon}[/img] {EntityName}": "在 [img height=1.25em]{EntityIcon}[/img] {EntityName}中解锁[b]{ConstellationName}的主要节点「{NodeName}」[/b]",
+  "{Value:cond:<0?|>=0?+}{Value:intervaltime:} Max Tracking Interval in {LocalContext.Component.Entity.DisplayName}": "{Value:cond:<0?|>=0?+}{Value:intervaltime:} {LocalContext.Component.Entity.DisplayName}的最大追踪间隔",
   "{Value:+0.##%;-#.##%} Product Quantity for Category: {LocalContext.Category.DisplayName} in {LocalContext.Component.Entity.DisplayName}": "{Value:+0.##%;-#.##%} {LocalContext.Component.Entity.DisplayName}中{LocalContext.Category.DisplayName}的产出数量"
 }

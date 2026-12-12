@@ -154,11 +154,11 @@ function masteryFinalSteps(task, skill, action, model, remaining, margin = MASTE
     return masterySplitMinutes(key, model.durationForCycles(attempts), margin);
   };
   if (kind === 'gather') {
-    // Mining tasks count broken rocks, but each cycle is one hit.
-    const attempts = task.kind === 'MiningMineRock' ?
-      (model.mining?.breakRate > 0 ? Math.ceil(remaining / model.mining.breakRate) : NaN) : remaining;
-    if (!Number.isFinite(attempts)) return null;
-    return { attempts, steps: estimated(attempts) };
+    const rate = queueRecipeProgressPerCycle(target, model);
+    if (!recipeGoalAvailable(target) || !(rate > 0)) return null;
+    const cycles = remaining / rate;
+    return { attempts: Math.ceil(cycles - cycles * Number.EPSILON),
+      steps: [{ key, minutes: 0, goal: { type: 'recipes', value: remaining } }] };
   }
   if (kind === 'make' || kind === 'steps') {
     const outputItem = action.rewards?.[0]?.[0];
@@ -319,7 +319,7 @@ function initMastery() {
   if (typeof saved === 'string') byId('masterySkill').dataset.saved = saved;
   renderMasteryDifficulties();
   for (const id of ['masterySkill', 'masteryDifficulty', 'masterySort', 'masteryShowManual']) byId(id).addEventListener('input', () => {
-    masteryView.selected.clear();
+    if (id === 'masterySkill') masteryView.selected.clear();
     byId('masteryQueueNote').hidden = true;
     renderMastery();
     queuePreferences();
@@ -332,7 +332,8 @@ function initMastery() {
     masteryView.selected.clear();
     renderMastery();
   });
-  byId('masteryAddSelected').addEventListener('click', addSelectedMasteryTasks);
+  byId('masteryAddSelected').addEventListener('click', () => addSelectedMasteryTasks(false));
+  byId('masteryReplaceSelected').addEventListener('click', () => addSelectedMasteryTasks(true));
   byId('masterySelectRank').addEventListener('click', selectMasteryForRank);
 }
 
@@ -501,7 +502,7 @@ function selectMasteryForRank() {
   const pick = chooseMasteryForRank(skill, need);
   masteryView.selected = new Set(pick?.ids ?? []);
   notice.textContent = !pick?.ids.size ? t('所选任务都无法加入队列。') : pick.reached ?
-    t('已选择 {count} 项任务，共 {points} 点，约需 {time}。点击“将所选任务加入行动列队”加入队列。', {
+    t('已选择 {count} 项任务，共 {points} 点，约需 {time}。可追加到队列或替换当前队列。', {
       count: fullNumber(pick.ids.size), points: fullNumber(pick.points), time: formatXpDuration(pick.seconds / 3600) }) :
     t('可加入队列的任务最多只能获得 {points} 点，距离该等级还差 {need} 点。已选择全部可加入的任务。', {
       points: fullNumber(pick.points), need: fullNumber(need - pick.points) });
@@ -509,10 +510,14 @@ function selectMasteryForRank() {
   renderMastery();
 }
 
-function addSelectedMasteryTasks() {
+function addSelectedMasteryTasks(replace) {
+  if (queueBusy()) return;
   const skill = byId('masterySkill').value;
   const notice = byId('masteryQueueNote');
-  const chosen = masteryVisibleRows().filter(row => masteryView.selected.has(row.task.id));
+  const visible = masteryVisibleRows();
+  const visibleIds = new Set(visible.map(row => row.task.id));
+  const chosen = [...visible, ...masteryRows(skill).filter(row => !visibleIds.has(row.task.id))]
+    .filter(row => masteryView.selected.has(row.task.id));
   const batch = planMasteryBatch(skill, chosen);
   const { steps, skipped, covered, points, seconds, preparation } = batch;
   if (!steps.length) {
@@ -523,7 +528,6 @@ function addSelectedMasteryTasks() {
   const dialog = byId('masteryQueuePreview');
   const originalQueue = actionQueue.steps;
   const originalKey = queuePlanKey(originalQueue);
-  const replace = byId('masteryReplaceQueue').checked;
   const forecast = queueForecast(replace ? steps : [...originalQueue, ...steps], profile, catalog, actionQueue.targets);
   byId('masteryPreviewSummary').textContent = t('{count} 项任务 · {points} 点 · 备料 {prepare} · 行动 {action}', {
     count: covered.length, points, prepare: formatXpDuration(preparation / 3600),
@@ -548,11 +552,7 @@ function addSelectedMasteryTasks() {
   const describe = step => {
     const target = actionQueue.targets.get(step.key);
     const action = target ? queueLabel(target) : t('未知行动');
-    const goal = step.goal;
-    const detail = !goal ? step.minutes > 0 ? formatXpDuration(step.minutes / 60) : t('无时限') :
-      t({ level: '达到等级 {value}', item: '获得 {item} × {value}', owned: '拥有 {item} × {value}',
-        spent: '花费 {item} × {value}', remaining: '{item} 剩余 {value} 或更少', recipes: '制作 {value} 次' }[goal.type],
-      { item: goal.item && queueItemName(goal.item), value: fullNumber(goal.value) });
+    const detail = queueGoalLabel(step, true);
     return create('li', [action, detail].filter(Boolean).join(' · '));
   };
   byId('masteryPreviewPrevious').hidden = !replace || !before;
@@ -606,6 +606,44 @@ function renderMasteryDifficulties() {
   return categories;
 }
 
+function renderMasterySelection() {
+  const count = masteryView.selected.size;
+  const disabled = !count || queueBusy();
+  const add = byId('masteryAddSelected');
+  const replace = byId('masteryReplaceSelected');
+  add.disabled = replace.disabled = disabled;
+  add.textContent = t('追加到当前队列（{count}）', { count: fullNumber(count) });
+  replace.textContent = t('替换当前队列');
+}
+
+function renderMasterySharedActions(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (row.plan.status !== 'ready' || !row.plan.action) continue;
+    const key = row.plan.action.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const shared = [...groups.values()].filter(group => group.length > 1)
+    .sort((a, b) => b.length - a.length);
+  byId('masterySharedActions').hidden = !shared.length;
+  byId('masterySharedRows').replaceChildren(...shared.map(group => {
+    const item = create('li');
+    item.append(create('strong', masteryActionName(group[0].plan.action)));
+    const tasks = create('ul');
+    tasks.append(...group.map(row => {
+      const remaining = row.plan.amount.remaining;
+      const kind = masteryKinds[row.task.kind];
+      const unit = kind === 'item' ? '还需获得 {count} 件' :
+        kind === 'value' ? '还需获得价值 {count} GP 的产物' :
+          kind === 'level' ? '还差 {count} XP' : '还需计数 {count} 次';
+      return create('li', row.text + ' · ' + t(unit, { count: fullNumber(remaining) }));
+    }));
+    item.append(tasks);
+    return item;
+  }));
+}
+
 function renderMastery() {
   if (!catalog?.mastery || byId('masteryPage').hidden) return;
   renderMasterySkills();
@@ -628,6 +666,7 @@ function renderMastery() {
   const open = all.filter(row => row.plan.status !== 'complete');
   const rows = masteryVisibleRows();
   const ready = rows.filter(row => row.plan.status === 'ready');
+  renderMasterySharedActions(ready);
   const manual = open.filter(row => ['manual', 'locked'].includes(row.plan.status));
   const tasks = catalog.mastery[skill].tasks;
   const earned = masteryRankInfo(skill).earned;
@@ -637,13 +676,11 @@ function renderMastery() {
     ready: fullNumber(open.filter(row => row.plan.status === 'ready').length), manual: fullNumber(manual.length)
   });
   byId('masteryRankSummary').textContent = renderMasteryRanks(skill, ready.length);
-  for (const id of [...masteryView.selected]) if (!rows.some(row => row.task.id === id && row.plan.status === 'ready')) masteryView.selected.delete(id);
+  for (const id of [...masteryView.selected]) if (!all.some(row => row.task.id === id && row.plan.status === 'ready')) masteryView.selected.delete(id);
   table.hidden = !rows.length;
   byId('masteryEmpty').hidden = !!rows.length;
-  byId('masteryActions').hidden = !ready.length;
-  const addSelected = byId('masteryAddSelected');
-  addSelected.disabled = !masteryView.selected.size || queueBusy();
-  addSelected.textContent = t('将所选任务加入行动列队（{count}）', { count: fullNumber(masteryView.selected.size) });
+  byId('masteryActions').hidden = !ready.length && !masteryView.selected.size;
+  renderMasterySelection();
   body.replaceChildren(...rows.map(row => {
     const { task, plan } = row;
     const tr = create('tr', undefined, 'mastery-' + plan.status);
@@ -656,8 +693,7 @@ function renderMastery() {
       box.addEventListener('change', () => {
         if (box.checked) masteryView.selected.add(task.id);
         else masteryView.selected.delete(task.id);
-        addSelected.disabled = !masteryView.selected.size || queueBusy();
-        addSelected.textContent = t('将所选任务加入行动列队（{count}）', { count: fullNumber(masteryView.selected.size) });
+        renderMasterySelection();
       });
       pick.append(box);
     }

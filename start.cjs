@@ -136,7 +136,8 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       const temporary = snapshotFile + '.' + randomBytes(8).toString('hex') + '.tmp';
       try {
         const cache = fs.statSync(snapshotFile, { throwIfNoEntry: false });
-        const programTime = fs.statSync(__filename).mtimeMs;
+        const programTime = Math.max(...[__filename, require.resolve('./quest-catalog.cjs'), require.resolve('./catalog.cjs')]
+          .map(file => fs.statSync(file).mtimeMs));
         const gameTime = fs.statSync(executable).mtimeMs;
         if (!cache || cache.mtimeMs < Math.max(programTime, gameTime)) {
           fs.writeFileSync(temporary, gzipSync(JSON.stringify({ catalog, shop })), { flag: 'wx' });
@@ -173,11 +174,12 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     'rank.js': ['text/javascript', 'rank.js'],
     'production.js': ['text/javascript', 'production.js'],
     'action-queue.js': ['text/javascript', 'action-queue.js'],
+    'sharing.js': ['text/javascript', 'sharing.js'],
+    'compatibility.js': ['text/javascript', 'compatibility.js'],
     'statistics.js': ['text/javascript', 'statistics.js'],
     'experience.js': ['text/javascript', 'experience.js'],
     'xp-progress.js': ['text/javascript', 'xp-progress.js'],
     'combat.js': ['text/javascript', 'combat.js'],
-    'auto-slayer.js': ['text/javascript', 'auto-slayer.js'],
     'combat-model.js': ['text/javascript', 'combat-model.js'],
     'combat-training.js': ['text/javascript', 'combat-training.js'],
     'skill-training.js': ['text/javascript', 'skill-training.js'],
@@ -187,6 +189,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     'quests.js': ['text/javascript', 'quests.js'],
     'mastery.js': ['text/javascript', 'mastery.js'],
     'item-lookup.js': ['text/javascript', 'item-lookup.js'],
+    'drop-chance.js': ['text/javascript', 'drop-chance.js'],
     'feedback-credits.js': ['text/javascript', 'feedback-credits.js'],
     'desktop-account.js': ['text/javascript', 'desktop-account.js'],
     'game-localization.js': ['text/javascript', 'game-localization.js'],
@@ -217,13 +220,29 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     (!standalone || path.basename(source).toLowerCase() === 'melvor2.exe') &&
     hasBridgeAssembly()
     ? createGameBridge(game, { report: log.record }) : undefined;
-  let queueCompatibility = gameBridge && dataSource !== 'last-readable-build' ? 'checking' : 'unavailable';
-  if (queueCompatibility === 'checking') {
-    void verifyBridgeRuntime(gameAssemblyPath(game), AbortSignal.timeout(10000))
+  const canCheckQueue = gameBridge && dataSource !== 'last-readable-build';
+  let queueCompatibility = canCheckQueue ? 'checking' : 'unavailable';
+  let queueCheck;
+  function currentGameBuild() {
+    try { return standalone ? installedBuild : getBuild(game); }
+    catch { return '未知'; }
+  }
+  function gameBuildChanged(current = currentGameBuild()) {
+    return /^\d+$/.test(installedBuild) && /^\d+$/.test(current) && current !== installedBuild;
+  }
+  const currentQueueCompatibility = () => gameBuildChanged() ? 'incompatible' : queueCompatibility;
+  function checkQueueRuntime() {
+    if (!canCheckQueue || gameBuildChanged()) return Promise.resolve(currentQueueCompatibility());
+    if (queueCheck) return queueCheck;
+    queueCheck = verifyBridgeRuntime(gameAssemblyPath(game), AbortSignal.timeout(10000))
       .then(() => { queueCompatibility = 'compatible'; }, error => {
         queueCompatibility = error.message === 'bridge-build' ? 'incompatible' : 'unknown';
-      });
+      })
+      .then(currentQueueCompatibility)
+      .finally(() => { queueCheck = undefined; });
+    return queueCheck;
   }
+  if (canCheckQueue) void checkQueueRuntime();
   const checkpointFile = path.join(root, 'calculator-queue-checkpoint.json');
   const actionRunner = gameBridge && dataSource !== 'last-readable-build' ? createActionRunner(gameBridge, directTargets, {
     report: log.record, toolSlots: catalog.skillToolSlots, items: catalog.items, resolveCharacter: queueCharacter,
@@ -261,7 +280,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     }
   });
   const remoteQueue = createRemoteQueue({
-    compatibility: () => queueCompatibility,
+    compatibility: currentQueueCompatibility,
     runner: actionRunner, accountCookie: desktopAccount.cookie,
     syncSave: characterSync.syncOnce,
     installationFile: path.join(root, 'calculator-remote-installation.txt'),
@@ -392,6 +411,18 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return;
     }
     const route = pathname.slice(prefix.length);
+    if (route === 'compatibility/build' && request.method === 'GET') {
+      return json(response, { changed: gameBuildChanged() });
+    }
+    if (route === 'compatibility' && request.method === 'GET') {
+      const latestBuild = currentGameBuild();
+      const changed = gameBuildChanged(latestBuild);
+      return json(response, {
+        installedBuild: latestBuild, catalogBuild: catalog.build, changed,
+        source: catalog.dataSource, checksumMismatch: catalog.checksumMismatch,
+        queue: await checkQueueRuntime(), localization: changed ? 'restart-required' : gameLocalization?.status() ?? 'unavailable'
+      });
+    }
     if (route === 'feedback-credits' && request.method === 'GET') {
       const session = desktopAccount.cookie();
       if (!session) return json(response, { error: 'sign-in' }, 401);
@@ -530,18 +561,43 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     if (route.startsWith('action-runner/')) {
       if (!actionRunner) return json(response, { state: 'unavailable', compatibility: queueCompatibility, build: catalog.build });
       if (route === 'action-runner/status' && request.method === 'GET') {
-        return json(response, { ...actionRunner.status(true), compatibility: queueCompatibility, build: catalog.build });
+        return json(response, { ...actionRunner.status(true), compatibility: currentQueueCompatibility(), build: currentGameBuild() });
       }
       if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
           request.headers['x-calculator-action-runner'] !== '1') return json(response, { state: 'failed' }, 403);
       return (async () => {
         try {
-          if (queueCompatibility === 'incompatible' && ['action-runner/start', 'action-runner/resume'].includes(route)) {
-            return json(response, { ...actionRunner.status(true), state: 'bridge-build', compatibility: queueCompatibility,
-              build: catalog.build }, 409);
+          if (['action-runner/start', 'action-runner/resume', 'action-runner/equip-combat'].includes(route) &&
+              await checkQueueRuntime() !== 'compatible') {
+            return json(response, { ...actionRunner.status(true), state: 'bridge-build', compatibility: currentQueueCompatibility(),
+              build: currentGameBuild() }, 409);
           }
           if (route === 'action-runner/cancel' || route === 'action-runner/cancel-keep') {
             actionRunner.cancel({ keepAction: route === 'action-runner/cancel-keep' });
+          }
+          else if (route === 'action-runner/slayer-probe' || route === 'action-runner/slayer-swap') {
+            const data = await readAccountJson(request);
+            const id = data?.characterId;
+            if (typeof id !== 'string' || !/^[a-f0-9]{32}$/i.test(id) || !queueCharacter(id.toLowerCase()))
+              throw new Error('character-not-found');
+            const swap = route.endsWith('swap');
+            if (swap && !data.token) throw new Error('invalid-queue');
+            return json(response, await actionRunner.slayerPreset(id.toLowerCase(), swap ? data.token : undefined));
+          }
+
+          else if (route === 'action-runner/equip-combat') {
+            const data = await readAccountJson(request);
+            if (typeof data?.characterId !== 'string' || !/^[a-f0-9]{32}$/i.test(data.characterId)) throw new Error('character-not-found');
+            const characterId = data.characterId.toLowerCase();
+            const selected = queueCharacter(characterId);
+            if (!selected) throw new Error('character-not-found');
+            try {
+              const state = await actionRunner.equipCombat(data.equipment, characterId, selected.saveHash);
+              return json(response, { state });
+            } catch (error) {
+              if (error.message === 'game-already-open') return json(response, { state: 'game-already-open' }, 409);
+              throw error;
+            }
           }
           else if (route === 'action-runner/resume') {
             const data = await readAccountJson(request);
@@ -565,38 +621,13 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
             if (!selected) return json(response, { state: 'character-not-found' }, 409);
             actionRunner.start(steps, selected.name, repeat, characterId, selected.saveHash);
           } else return json(response, { state: 'failed' }, 404);
-          return json(response, { ...actionRunner.status(true), compatibility: queueCompatibility, build: catalog.build });
+          return json(response, { ...actionRunner.status(true), compatibility: currentQueueCompatibility(), build: currentGameBuild() });
         } catch (error) {
           const state = ['busy', 'invalid-queue', 'queue-changed', 'character-mismatch', 'character-not-found'].includes(error.message) ? error.message :
             error.name === 'AbortError' ? 'cancelled' : 'failed';
           return json(response, { state }, 409);
         }
       })();
-    }
-    if (route.startsWith('slayer/')) {
-      // 屠杀辅助：只读探查当前任务与装备预设，以及按预设切换。
-      // 和其它写操作一样校验 Origin，避免被其它页面驱动这些动作。
-      if (!gameBridge) return json(response, { ok: false, reason: 'game-closed' }, 503);
-      if ((request.method !== 'GET' || request.headers.origin) && request.headers.origin !== 'http://' + host) {
-        return json(response, { ok: false, reason: 'forbidden' }, 403);
-      }
-      const readState = async (operation, params, timeout) => {
-        const state = await gameBridge.send(operation, params, AbortSignal.timeout(8000), timeout).catch(() => null);
-        if (state === null) return { ok: false, reason: 'game-closed' };
-        try { return typeof state === 'string' ? JSON.parse(state) : state; }
-        catch { return { ok: false, reason: state === 'action-changed' ? 'action-changed' : 'game-error' }; }
-      };
-      if (route === 'slayer/probe' && request.method === 'GET') {
-        return json(response, await readState('slayer-probe', {}, 10000));
-      }
-      const swap = /^slayer\/swap-loadout\/(\d+)$/.exec(route);
-      if (swap && request.method === 'POST') {
-        const index = Number(swap[1]);
-        const data = await readState('slayer-swap', { index }, 14000);
-        log.record(data.ok ? 'slayer_swapped' : 'slayer_swap_failed', { index, reason: data.reason });
-        return json(response, data);
-      }
-      return json(response, { ok: false, reason: 'unsupported' }, 404);
     }
     if (route === 'preferences' && request.method === 'POST') return writePreferences(request, response, json,
       preferencesFile, log, data => { queuePreferencesData = data; });

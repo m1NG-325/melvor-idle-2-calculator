@@ -1,5 +1,6 @@
 const probability = value => Math.min(1, Math.max(0, value));
 const randomChance = chance => chance > 0 && chance < 1;
+const floorActionValue = value => Math.floor(value + Math.min(1e-7, Math.abs(value) * Number.EPSILON * 2));
 
 function actionModifiers(action, profile, catalog, extraModifiers) {
   const stats = new Map();
@@ -454,7 +455,7 @@ function ranchExperience(action, profile, catalog, stop, settings) {
         const record = at <= settings.seconds && (!action.land || animal.land === action.land)
           ? (id, currency, amount) => recordPassiveCost(spent, id, currency, amount) : undefined;
         const missing = spend(animal.foods, animal.feed, [], record);
-        if (missing && (!action.land || animal.land === action.land)) limit ||= missing;
+        if (missing && at <= settings.seconds && (!action.land || animal.land === action.land)) limit ||= missing;
         animal.hunger = missing ? Math.max(0, animal.hunger - .1 * animal.feed) :
           animal.feed + animal.hunger * (1 - animal.feed);
       } else if (kind === 'xp' && (!action.land || animal.land === action.land)) {
@@ -838,11 +839,11 @@ function evaluateAction(action, profile, catalog, settings) {
   const manualInterval = 1 + (bonus.interval ?? 0) / 100;
   const wood = action.kind === 'Woodcutting' ? woodcuttingModifiers(action, stat, bonus.interval ?? 0) : null;
   const woodHits = wood?.hits ?? 0;
-  let seconds = Math.floor((action.seconds * 1000 + stat('FlatInterval')) * (1 + percentInterval)) / 1000;
+  let seconds = floorActionValue((action.seconds * 1000 + stat('FlatInterval')) * (1 + percentInterval)) / 1000;
   if (action.kind === 'Fishing') {
-    const minimum = Math.floor((action.minSeconds * 1000 + flatInterval * 1000 + stat('FlatMinInterval')) *
+    const minimum = floorActionValue((action.minSeconds * 1000 + flatInterval * 1000 + stat('FlatMinInterval')) *
       (1 + percentInterval + stat('PercentMinInterval'))) / 1000;
-    const maximum = Math.floor((action.maxSeconds * 1000 + flatInterval * 1000 + stat('FlatMaxInterval')) *
+    const maximum = floorActionValue((action.maxSeconds * 1000 + flatInterval * 1000 + stat('FlatMaxInterval')) *
       (1 + percentInterval + stat('PercentMaxInterval'))) / 1000;
     seconds = (minimum + Math.max(minimum, maximum)) / 2;
   }
@@ -850,13 +851,13 @@ function evaluateAction(action, profile, catalog, settings) {
   let craftingSteps;
   if (action.kind === 'Herblore') {
     const [preparing, heating, stirring, bottling] = action.phases.map(({ phase, seconds }) =>
-      Math.floor(seconds * 1000 * (1 + percentInterval + stat('Percent' + phase + 'Interval')) +
+      floorActionValue(seconds * 1000 * (1 + percentInterval + stat('Percent' + phase + 'Interval')) +
         stat('FlatInterval') + stat('Flat' + phase + 'Interval')) / 1000);
     brewing = { setup: (preparing + heating + stirring) * manualInterval, bottling: bottling * manualInterval, batchSize: 10 };
     if (brewing.setup < 0 || !(brewing.bottling > 0)) return;
     seconds = (preparing + heating + stirring) / brewing.batchSize + bottling;
   } else if (action.kind === 'Artisan' || action.kind === 'Cooking') {
-    seconds = Math.floor(action.seconds * 1000 * (1 + percentInterval) + stat('FlatInterval')) / 1000;
+    seconds = floorActionValue(action.seconds * 1000 * (1 + percentInterval) + stat('FlatInterval')) / 1000;
   }
   if (action.kind === 'Artisan') {
     const steps = Math.max(1, Math.trunc(action.steps + stat('FlatSteps')));
@@ -914,6 +915,15 @@ function evaluateAction(action, profile, catalog, settings) {
       const doubling = probability(targetStat('DoublingChance'));
       const commonChance = probability(target.commonChance * (1 + targetStat('PercentCommonLootChance')));
       const rareChance = probability(target.rareChance * (1 + targetStat('PercentRareLootChance')));
+      if (!different && settings.dropOdds) {
+        for (const [table, chance, key] of [[target.common, commonChance, 'common'], [target.rare, rareChance, 'rare'],
+          [target.completion, 1, 'completion']]) {
+          for (const [id, , weight] of table) {
+            const ref = key + ':' + id;
+            settings.dropOdds.set(ref, probability((settings.dropOdds.get(ref) ?? 0) + weight * chance));
+          }
+        }
+      }
       addLoot(target.common, odds * commonChance, fortune, 'common', different, doubling);
       addLoot(target.rare, odds * rareChance, fortune, 'rare', different, doubling);
       if (!different) addLoot(target.completion, thievingCompletion, fortune, 'completion');
@@ -1009,10 +1019,12 @@ function evaluateAction(action, profile, catalog, settings) {
     const junkChance = (1 - priorityChance) * (1 - baseFishChance) * (1 - probability(stat('JunkRerollChance')));
     for (const [id, qty, chance, min, max] of action.fish) {
       const odds = chance * (1 - priorityChance - junkChance) + (id === priority?.[0] ? priorityChance : 0);
+      settings.dropOdds?.set('action:' + id, odds);
       add(id, qty * odds, 'fish', { random: randomChance(odds) || min !== max });
     }
     fishing = { junkChance, priority: priority?.[0] };
     const conversion = stat('JunkToGP');
+    if (action.junk) settings.dropOdds?.set('drop:' + action.junk, conversion > 0 ? 0 : junkChance);
     if (conversion > 0 && action.junk) {
       const price = (catalog.items[action.junk]?.price ?? 0) * conversion;
       const doubling = probability(stat('DoublingChance'));
@@ -1025,6 +1037,11 @@ function evaluateAction(action, profile, catalog, settings) {
     const rolls = 1 + (1 - special.reduce((rest, [, , chance]) => rest * (1 - chance), 1)) *
       probability(stat('SecondSpecialItemChance'));
     for (const [id, qty, chance] of special) {
+      if (settings.dropOdds) {
+        const hit = chance * remaining;
+        // A second draw requires a first special, and only adds a hit if the first was different.
+        settings.dropOdds.set('drop:' + id, probability(hit * (rolls - hit * probability(stat('SecondSpecialItemChance')))));
+      }
       add(id, qty * chance * remaining * rolls, 'special', {
         random: randomChance(chance * remaining) || randomChance(rolls - 1)
       });
@@ -1073,21 +1090,21 @@ function evaluateAction(action, profile, catalog, settings) {
   const preservation = agility?.preservation ?? probability(stat('PreservationChance'));
   let consumption = 1 - preservation;
   const overhead = (hunting?.firstExtra ?? 0) * manualInterval;
-  let scheduled = Math.floor(Math.max(0, settings.seconds - overhead) / seconds);
+  let scheduled = floorActionValue(Math.max(0, settings.seconds - overhead) / seconds);
   let durationForCycles = cycles => cycles > 0 ? overhead + cycles * seconds : 0;
   if (!settings.production && hunting?.baitAttempts && hunting.baitSeconds > 0) {
     const baitSeconds = hunting.baitSeconds * manualInterval;
     const work = Math.max(0, settings.seconds - overhead);
-    const baited = Math.min(Math.floor(work / baitSeconds), hunting.baitAttempts);
-    scheduled = baited + (baited === hunting.baitAttempts ? Math.floor(Math.max(0, work - baited * baitSeconds) / seconds) : 0);
+    const baited = Math.min(floorActionValue(work / baitSeconds), hunting.baitAttempts);
+    scheduled = baited + (baited === hunting.baitAttempts ? floorActionValue(Math.max(0, work - baited * baitSeconds) / seconds) : 0);
     durationForCycles = cycles => cycles > 0 ? overhead + Math.min(hunting.baitAttempts, cycles) * baitSeconds +
       Math.max(0, cycles - hunting.baitAttempts) * seconds : 0;
   }
   if (brewing) {
     const { setup, bottling, batchSize } = brewing;
     const batchTime = setup + bottling * batchSize;
-    const batches = Math.floor(settings.seconds / batchTime);
-    const partial = Math.floor((settings.seconds - batches * batchTime - setup) / bottling);
+    const batches = floorActionValue(settings.seconds / batchTime);
+    const partial = floorActionValue((settings.seconds - batches * batchTime - setup) / bottling);
     scheduled = batches * batchSize + Math.max(0, Math.min(batchSize, partial));
     durationForCycles = cycles => Math.ceil(cycles / batchSize) * setup + cycles * bottling;
   }
@@ -1258,5 +1275,5 @@ function rank(catalog, profile, options) {
   return results.sort((a, b) => b[metric] - a[metric] || b.net - a.net || a.action.id.localeCompare(b.action.id));
 }
 
-if (typeof module !== 'undefined') module.exports = { rank, actionModifiers, projectHourlyProduction, productionCycle,
+if (typeof module !== 'undefined') module.exports = { rank, evaluate, actionModifiers, projectHourlyProduction, productionCycle,
   canUseSacrificialAnvil, canUseAstralOfferings };

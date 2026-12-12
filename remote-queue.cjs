@@ -94,7 +94,7 @@ function createRemoteQueue({ runner, compatibility = () => undefined, readQueues
   async function poll(connection) {
     try {
       const { characterId, queues } = localQueues();
-      const { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries, history } =
+      const { state: runnerState, step, stepKey, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries, history } =
         runner?.status() ?? { state: 'unavailable' };
       const result = await api('poll', {
         queues: queues.map(({ id, name, revision }) => ({ id, name, revision })),
@@ -102,7 +102,7 @@ function createRemoteQueue({ runner, compatibility = () => undefined, readQueues
         busy: runner?.active() ?? false, reliableDelivery: true,
         ...(syncSave && { syncSave: true }),
         ...(runner?.restart && { restart: true }),
-        run: { state: runnerState, step, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries, history, compatibility: compatibility() }, ack: connection.ack
+        run: { state: runnerState, step, stepKey, remaining, current, target, goalType, estimatedRemaining, resumeId, code, retries, history, compatibility: compatibility() }, ack: connection.ack
       }, connection.headers, AbortSignal.any([connection.abort.signal, AbortSignal.timeout(10000)]));
       if (device !== connection) return;
       if (result.status === 401) {

@@ -87,6 +87,18 @@ test('damage range translation uses the two arguments that the game supplies', (
   assert.match(bytes.toString(), /msgstr "\{0:N0\}-\{1:N0\} 伤害"/);
 });
 
+test('quest requirements translate display arrays without changing mechanical conditions', () => {
+  const text = 'Must be able to defeat a [color=#FFD16D]Combat Level 15[/color] [u]Dungeon Boss[/u] multiple times';
+  const requirements = { CustomConditions: [text, 'Untranslated note'], Conditions: [text] };
+  const original = { VisualOnlyRequiredRequirements: requirements, Id: text };
+  const { bytes, count } = translateBasePackage(Buffer.from(JSON.stringify(original)), dictionary);
+  assert.equal(count, 1);
+  assert.deepEqual(JSON.parse(bytes), {
+    VisualOnlyRequiredRequirements: { ...requirements, CustomConditions: [dictionary[text], 'Untranslated note'] },
+    Id: text
+  });
+});
+
 test('missing runtime messages are added once for each context and plural forms keep their own translation', () => {
   const po = 'msgid "Dismiss"\nmsgstr "Dismiss"\n';
   const extra = [['Dismiss', '', ''], ['Dismiss', '', 'Notification'], ['Task', 'Tasks', '']];

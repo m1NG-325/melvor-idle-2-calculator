@@ -214,7 +214,18 @@ function renderItemLookupSource(where) {
   const row = create('li');
   const quantity = !Number.isFinite(where.min) ? '' : where.min === where.max || !Number.isFinite(where.max)
     ? ' × ' + fullNumber(where.min) : ' × ' + fullNumber(where.min) + '–' + fullNumber(where.max);
-  row.append(create('strong', questSourceLabel(where) + quantity));
+  const title = create('strong', questSourceLabel(where) + quantity);
+  const drop = itemCombatDrop(itemLookupSelected, where) ?? itemOtherDrop(itemLookupSelected, where);
+  if (drop) {
+    const heading = create('div', undefined, 'item-drop-source');
+    const browse = create('button', t('掉落概率估算'));
+    browse.type = 'button';
+    browse.className = 'item-drop-chance';
+    browse.dataset.source = drop.enemy ? 'combat' : where.container ? 'container' : where.skill.toLowerCase();
+    browse.addEventListener('click', () => openDropChance(drop));
+    heading.append(title, browse);
+    row.append(heading);
+  } else row.append(title);
   const notes = questSourceNotes(where, []);
   if (notes.length) row.append(create('small', notes.join(' · ')));
   appendItemLookupRelated(row, '所需材料', where.ingredients);

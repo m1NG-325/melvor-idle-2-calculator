@@ -22,6 +22,7 @@ const build27079290DurationSize = 11847168;
 const build27079290Tracking = '64941dc46fcf72d13d27f62cc2e542d1a4f1b00561808a92728a57697ab8a4d5';
 const build27079290Ranching = 'd7ead5152b92d92ed3960eb3ba3a92db00f1e31a9ff94c299333845042ca3c15';
 const build27079290TreeHealth = 'a9ff49ecebc4a84810545d15c3e1beef677b8a490e7b74d3e6aeb0ab0f3225e1';
+const build27079290HuntingLayout = '32b46224c17ac521453a5ea080522241b081bf616c11a7e9b7bd55d2b7cce40a';
 const ranchingRuntimeTexts = [
   ['Wants Pets', '想被抚摸'],
   ["Doesn't want Pets", '无需抚摸'],
@@ -39,6 +40,7 @@ const queueRuntimes = new Map([
   [build27079290Tracking, build27079290DurationSize],
   [build27079290Ranching, build27079290DurationSize],
   [build27079290TreeHealth, build27079290DurationSize],
+  [build27079290HuntingLayout, build27079290DurationSize],
   ['0a5a9fff320aaaff781816dee0eee938d61d14982ba7f4523dd8ca31d95f27a9', 11732368],
   [currentRuntime, runtimeSize],
   [priorLocalizedRuntime, priorLocalizedSize],
@@ -52,7 +54,8 @@ const localizableRuntimes = new Map([
   [build27079290Localized, build27079290Size],
   [build27079290Duration, build27079290DurationSize],
   [build27079290Tracking, build27079290DurationSize],
-  [build27079290Ranching, build27079290DurationSize]
+  [build27079290Ranching, build27079290DurationSize],
+  [build27079290TreeHealth, build27079290DurationSize]
 ]);
 function needsRuntimeLocalization(original) {
   return (original.length === build27079290Size || original.length === build27079290DurationSize) &&
@@ -64,6 +67,7 @@ function localizeRuntime(original) {
   const hash = digest(original);
   if (localizableRuntimes.get(hash) !== original.length) return undefined;
   let localized = Buffer.from(original);
+  if (hash === build27079290TreeHealth) return wrapHuntingCollectableNames(localized);
   if (hash === build27079290Runtime) {
     replaceRuntimeText(localized, '{0:N0} Skill XP', '{0:N0}技能经验值');
     if (digest(localized) !== build27079290Localized) throw Error('runtime-patch-invalid');
@@ -88,6 +92,17 @@ function localizeRuntime(original) {
   }
   replaceTreeHealthMetadata(localized, treeHealthLabels);
   if (digest(localized) !== build27079290TreeHealth) throw Error('runtime-patch-invalid');
+  return wrapHuntingCollectableNames(localized);
+}
+
+function wrapHuntingCollectableNames(localized) {
+  // AddCollectableToList creates its labels in code. Change their wrap mode
+  // from WORD to WORD_SMART so overlong terms wrap within the grid cell.
+  const instruction = Buffer.from('6fdf1b000a25186a6fdd3e000a0d', 'hex');
+  const offset = localized.indexOf(instruction);
+  if (offset < 0 || localized.indexOf(instruction, offset + 1) !== -1) throw Error('runtime-patch-invalid');
+  localized[offset + 6] = 0x19; // ldc.i4.3 replaces ldc.i4.2
+  if (digest(localized) !== build27079290HuntingLayout) throw Error('runtime-patch-invalid');
   return localized;
 }
 

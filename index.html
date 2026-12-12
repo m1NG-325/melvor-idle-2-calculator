@@ -44,6 +44,7 @@
         <label>亮度<input type="range" id="themeLightness" min="55" max="83" value="68"></label>
       </div>
     </details>
+    <button type="button" id="mobileToolsOpen" aria-haspopup="dialog">账号与存档</button>
     <a class="repository-link" href="https://github.com/m1NG-325/melvor-idle-2-calculator" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
   </div>
 </div>
@@ -71,12 +72,6 @@
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="m4 20 5-5m-3-1 4 4m-2-3L19 4l2-1-1 5-9 9M20 20l-5-5m3-1-4 4M9 12 4 7 3 3l4 1 5 5"/>
         </svg><span>战斗收益</span>
-      </a>
-      <a id="autoSlayerLink" href="#auto-slayer">
-        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>
-          <path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>
-        </svg><span>自动屠杀</span>
       </a>
       <a id="xpLink" href="#experience">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -108,10 +103,15 @@
       <a id="itemLookupLink" href="#item-lookup">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><span>物品检索</span>
       </a>
+      <a id="dropChanceLink" href="#drop-chance">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.5 9.5 12 19 3.5 9.5 7 5h10l3.5 4.5zM3.5 9.5h17M9 9.5l3 9.5 3-9.5"/></svg><span>掉落估算</span>
+      </a>
       <a id="feedbackCreditsLink" href="#feedback-credits" hidden>
         <span class="credits-nav-icon" aria-hidden="true">♡</span><span>反馈鸣谢</span>
       </a>
+      <button id="mobilePagesOpen" type="button" aria-haspopup="dialog">更多</button>
     </nav>
+    <div id="workspaceTools">
     <div id="sacrificialAnvilSettings" hidden>
       <label class="check"><input id="sacrificialAnvil" type="checkbox" aria-describedby="sacrificialAnvilStatus">按献祭砧台计算</label>
       <p id="sacrificialAnvilStatus" class="status muted" hidden></p>
@@ -170,6 +170,13 @@
     <p id="savePickerNotice" class="status muted" role="status" hidden></p>
     <p id="saveRefreshStatus" class="status muted" hidden>存档每 15 秒刷新</p>
     <div class="runtime-controls">
+      <button id="compatibilityOpen" type="button">兼容性检查</button>
+      <dialog class="supply-picker tool-dialog" id="compatibilityDialog" aria-labelledby="compatibilityTitle">
+        <div class="theme-heading"><h2 id="compatibilityTitle">兼容性检查</h2><button id="compatibilityClose" type="button">关闭</button></div>
+        <p id="compatibilityBuild" class="muted" role="status"></p>
+        <dl id="compatibilityRows" class="compatibility-rows"></dl>
+        <button id="compatibilityRefresh" type="button">重新检测</button>
+      </dialog>
       <button id="gameLocalization" type="button" hidden>一键汉化</button>
       <dialog class="supply-picker" id="gameLocalizationDialog" aria-labelledby="gameLocalizationTitle">
         <div class="theme-heading">
@@ -230,7 +237,15 @@
         </div>
       </dialog>
     </div>
+    </div>
   </aside>
+  <dialog class="supply-picker tool-dialog workspace-dialog" id="mobileTools" aria-labelledby="mobileToolsTitle">
+    <div class="theme-heading"><h2 id="mobileToolsTitle">账号与存档</h2><button id="mobileToolsClose" type="button">关闭</button></div>
+  </dialog>
+  <dialog class="supply-picker tool-dialog workspace-dialog" id="mobilePages" aria-labelledby="mobilePagesTitle">
+    <div class="theme-heading"><h2 id="mobilePagesTitle">更多工具</h2><button id="mobilePagesClose" type="button">关闭</button></div>
+    <nav id="mobileOtherPages" class="page-nav" aria-label="更多工具"></nav>
+  </dialog>
   <main>
   <div id="rankPage">
   <h1>挂机收益</h1>
@@ -256,17 +271,18 @@
     <div id="keptDropList" class="kept-drop-list"></div>
   </details>
   <section id="idleBestPlan" class="panel" hidden>
-    <h2>同等时长最高金币净收益</h2>
-    <p id="idleBestPlanStatus" class="muted" role="status"></p>
+    <div class="idle-best-plan-summary">
+      <div class="idle-best-plan-info">
+        <h2>推荐挂机方案</h2>
+        <p id="idleBestPlanStatus" class="muted" role="status"></p>
+      </div>
+      <div class="idle-best-plan-tools">
+        <label><span class="muted">推荐范围</span><select id="idleScope"><option value="all">全部方案</option><option value="filtered">当前筛选</option></select></label>
+        <div id="idleBestPlanQueue"></div>
+      </div>
+    </div>
+    <div id="idleBestPlanQueueNotice" role="status"></div>
     <ol id="idleBestPlanSteps"></ol>
-    <div id="idleBestPlanQueue"></div>
-  </section>
-  <section id="winner" class="panel" hidden>
-    <h2 class="muted">本次首选</h2>
-    <p class="winner" id="winnerName"></p>
-    <div class="metrics" id="metrics"></div>
-    <p class="status muted" id="winnerDetail"></p>
-    <div id="winnerSources"></div>
   </section>
   <section class="panel">
     <div class="inputs"><label>按技能查看<select id="filter"><option value="">全部技能</option></select></label><label>搜索方案<input id="search" type="search" placeholder="动作名或地点"></label></div>
@@ -309,7 +325,7 @@
     <h1>战斗收益</h1>
     <p id="combatUnavailable" class="panel muted" hidden>本机游戏数据没有可用于估算的普通怪物。</p>
     <form id="combatOptions">
-      <section class="panel">
+      <section class="panel" id="combatTargetOptions">
         <div class="inputs">
           <label>地点分类<select id="combatLocationFilter"></select></label>
           <label>战斗目标<select id="combatTarget" required></select></label>
@@ -327,17 +343,73 @@
         <p id="combatRateStatus" class="status muted" role="status"></p>
         <p class="muted">金币和掉落按普通怪物的基础战利品估算。</p>
       </section>
+    <details id="slayerPanel" class="panel" hidden>
+      <summary>屠杀预设</summary>
+      <p class="muted">请用工具启动游戏，并在装备页名称中注明近战、远程或魔法。仅切换整页预设。</p>
+      <div class="metrics" id="slayerMetrics" hidden></div>
+      <div class="inputs">
+        <button id="slayerRefresh" type="button">刷新任务</button>
+        <button id="slayerApply" type="button" class="primary" disabled>切换预设</button>
+        <label class="check"><input id="slayerAuto" type="checkbox" disabled autocomplete="off">自动切换（每 15 秒）</label>
+      </div>
+      <p id="slayerStatus" class="status muted" role="status"></p>
+    </details>
+    <section class="panel combat-overview" id="combatResult" hidden>
+      <div class="combat-gear-heading"><h2>预计战斗收益</h2><span id="combatOverviewRisk" class="combat-overview-risk" hidden></span></div>
+      <div class="metrics" id="combatMetrics"></div>
+      <p id="combatEndurance" class="status muted" aria-live="polite" hidden></p>
+      <p id="combatStatus" class="status muted" role="status"></p>
+    </section>
+
+    <section id="combatGearRecommendation" class="panel">
+      <div class="combat-gear-heading">
+        <h2>推荐战斗配装</h2>
+        <div class="combat-gear-controls">
+          <label>推荐目标<select id="combatGearPriority"><option value="profit">最高净收益</option><option value="duration">优先撑满时长</option></select></label>
+          <label class="check"><input type="checkbox" id="combatGearIncludeCraft">包括可制作装备</label>
+          <button id="combatGearSearch" type="button">重新估算</button>
+        </div>
+      </div>
+      <p id="combatGearStatus" class="status muted" role="status">从已拥有的装备中，为所选目标比较净收益和生存风险。</p>
+      <div id="combatGearResults" hidden>
+        <ul id="combatGearMetrics" class="combat-gear-metrics"></ul>
+        <div class="combat-gear-changes">
+          <h3 id="combatGearChangesHeading"></h3>
+          <p id="combatGearDirection" class="muted">当前配装 → 推荐配装</p>
+        </div>
+        <ul id="combatGearItems" class="combat-gear-items"></ul>
+        <details id="combatGearUnchanged" class="combat-gear-details" hidden>
+          <summary id="combatGearUnchangedHeading"></summary>
+          <ul id="combatGearUnchangedItems" class="combat-gear-items"></ul>
+        </details>
+        <div class="inputs combat-gear-actions">
+          <button type="button" id="combatGearCompare" aria-controls="combatGearDetailed" aria-expanded="false">查看详细对比</button>
+          <button type="button" id="combatGearCraft" aria-describedby="combatGearCraftStatus">一键制作推荐装备</button>
+          <button type="button" id="combatGearEquip" disabled>一键穿戴推荐装备</button>
+        </div>
+        <p class="status muted" id="combatGearCraftStatus" role="status"></p>
+        <p class="status muted" id="combatGearActionStatus" role="status"></p>
+        <div id="combatGearDetailed" class="combat-gear-detailed" hidden>
+          <p id="combatGearDetailedStatus" class="status muted"></p>
+          <div class="scroll"><table class="combat-gear-detailed-table">
+            <thead><tr><th scope="col">指标</th><th scope="col">当前配装</th><th scope="col">推荐配装</th><th scope="col">变化</th></tr></thead>
+            <tbody id="combatGearDetailedRows"></tbody>
+          </table></div>
+        </div>
+      </div>
+    </section>
+    <div class="combat-details-grid">
       <details id="combatLoadout" class="panel" hidden>
         <summary>存档中的战斗配装</summary>
         <ul id="combatLoadoutRows"></ul>
       </details>
-      <details id="combatAttributes" class="panel" open hidden>
+      <details id="combatAttributes" class="panel" hidden>
         <summary>战斗属性</summary>
         <p class="status muted">根据所选目标和存档配装估算。临时状态、部分条件效果和特殊攻击可能改变游戏内面板。</p>
         <div class="combat-attributes" id="combatAttributeGroups"></div>
       </details>
-      <section class="panel">
-        <h2>补给与成本</h2>
+      <details class="panel" id="combatSupplyDetails">
+        <summary>补给与成本</summary>
         <p class="muted">从存档带入当前补给并估算消耗。可手动覆盖消耗量和库存，清空输入即可恢复自动值。</p>
         <div class="scroll" id="combatSuppliesTable" hidden>
           <table>
@@ -353,8 +425,7 @@
           <p class="muted supply-picker-note">每次使用一种食物和一种弹药。同类选择会替换现有项。</p>
           <div id="combatPickerResults" class="supply-picker-results"></div>
         </dialog>
-      </section>
-    </form>
+      </details>
     <details id="combatCompare" class="panel">
       <summary>手动配装对比</summary>
       <p class="muted">使用相同目标和时长，按配装自动估算补给</p>
@@ -370,12 +441,9 @@
         <tbody id="combatCompareRows"></tbody>
       </table></div>
     </details>
-    <section class="panel" id="combatResult" hidden>
-      <h2>预计战斗收益</h2>
-      <div class="metrics" id="combatMetrics"></div>
-      <p id="combatStatus" class="status muted" role="status"></p>
-      <details id="combatBreakdown" open class="income-sources">
+      <details id="combatBreakdown" class="panel">
         <summary>收益来源</summary>
+        <p id="combatPayout" class="muted"></p>
         <p id="combatGold" class="muted"></p>
         <div id="combatDropsTable" class="scroll">
           <table>
@@ -385,15 +453,16 @@
         </div>
         <ul id="combatCosts"></ul>
       </details>
-    </section>
-    <section id="combatLevelsPanel" class="panel" aria-labelledby="combatLevelsHeading">
-      <h2 id="combatLevelsHeading">战斗技能等级收益</h2>
+    <details id="combatLevelsPanel" class="panel">
+      <summary>战斗技能等级收益</summary>
       <p id="combatLevelsStatus" class="status muted" role="status"></p>
       <div id="combatLevelsTable" class="scroll" hidden><table class="production-table">
         <thead><tr><th>技能</th><th>等级</th><th>预计 XP</th><th>距下一级 XP</th></tr></thead>
         <tbody id="combatLevelsRows"></tbody>
       </table></div>
-    </section>
+    </details>
+    </div>
+    </form>
   </div>
   <div id="xpPage" hidden>
     <h1>经验收益</h1>
@@ -505,28 +574,6 @@
       </div>
     </div>
   </div>
-  <div id="autoSlayerPage" hidden>
-    <h1>自动屠杀</h1>
-    <section class="panel">
-      <p class="muted">读取游戏里进行中的屠杀任务，按战斗三角（近战克远程、远程克魔法、魔法克近战）算出应当使用的装备预设。默认只做建议，不会改动游戏；打开「自动切换预设」后才会在你切到本页时按建议换装。</p>
-      <p class="muted">预设类型按名字判断：游戏里的装备预设名请包含「近战 / 远程 / 魔法」（或 Melee / Ranged / Magic），例如「远程-弓」。</p>
-      <div class="auto-slayer-actions">
-        <button id="autoSlayerRefresh" type="button">读取屠杀状态</button>
-        <button id="autoSlayerSwap" type="button" disabled>切换到克制预设</button>
-        <label class="check"><input id="autoSlayerAutoSwap" type="checkbox">自动切换预设</label>
-      </div>
-      <p id="autoSlayerStatus" class="status muted" aria-live="polite"></p>
-    </section>
-    <section class="panel" id="autoSlayerResult" hidden>
-      <h2>当前任务</h2>
-      <div id="autoSlayerTask"></div>
-      <h2>克制建议</h2>
-      <div id="autoSlayerAdvice" class="auto-slayer-advice"></div>
-      <h2>装备预设</h2>
-      <div id="autoSlayerLoadouts" class="auto-slayer-loadouts"></div>
-    </section>
-    <p id="autoSlayerEmpty" class="status muted" hidden>还没有读取到屠杀状态。</p>
-  </div>
   <div id="shopPage" hidden>
     <h1>商店升级</h1>
     <div class="shop-overview">
@@ -548,6 +595,17 @@
       <p id="shopStatus" class="status muted" role="status">正在读取商店数据…</p>
       <p id="shopScopeHelp" class="muted"></p>
     </section>
+    <details class="panel insight" id="upgradeAnalysis">
+      <summary>升级性价比</summary>
+      <div class="inputs">
+        <label>对比行动<select id="upgradeAction"></select></label>
+        <label>排序<select id="upgradeOrder"><option value="payback">最快回本</option><option value="profit">每小时净收益增量</option><option value="xp">每小时经验增量</option><option value="saved">队列节省时间</option></select></label>
+        <button id="upgradeRun" type="button">计算升级收益</button>
+      </div>
+      <div class="metrics" id="upgradeBaseline" hidden></div>
+      <p class="muted" id="upgradeSummary" role="status"></p>
+      <div class="table-wrap" id="upgradeResults"></div>
+    </details>
     <section class="panel" aria-labelledby="shopResourcesTitle">
       <h2 id="shopResourcesTitle">升级资源清单</h2>
       <div class="inputs">
@@ -578,7 +636,33 @@
         <option value="price-desc">售价从高到低</option>
         <option value="price-asc">售价从低到高</option>
       </select></label>
+      <button id="bankLayoutsOpen" type="button">仓库配置分享</button>
     </section>
+    <dialog class="supply-picker tool-dialog" id="bankLayoutsDialog" aria-labelledby="bankLayoutsTitle">
+      <div class="theme-heading"><h2 id="bankLayoutsTitle">仓库配置分享</h2><button id="bankLayoutsClose" type="button">关闭</button></div>
+      <p class="muted">在游戏里打开「仓库 → 仓库设置 → 仓库配置」，生成并复制配置码。也可以粘贴别人分享的原生代码。</p>
+      <label>已保存配置<select id="bankLayoutsSelect"></select></label>
+      <label>配置名称<input id="bankLayoutName" maxlength="40" autocomplete="off"></label>
+      <label>游戏原生配置码<textarea id="bankLayoutCode" rows="4" maxlength="131072" spellcheck="false"></textarea></label>
+      <div class="inputs share-code-tools">
+        <button id="bankLayoutPreview" type="button">预览配置</button>
+        <button id="bankLayoutOpenFile" type="button">从文件打开</button>
+        <button id="bankLayoutDownload" type="button">下载配置码</button>
+        <input id="bankLayoutFile" type="file" accept=".txt,text/plain" hidden>
+      </div>
+      <div id="bankLayoutPreviewResult" class="share-preview" hidden>
+        <p id="bankLayoutPreviewSummary"></p>
+        <ul id="bankLayoutPreviewTabs" class="tool-preview-list"></ul>
+      </div>
+      <p class="muted">复制后回到游戏粘贴。游戏导入会覆盖当前仓库配置，可先在游戏里导出一份作备份。</p>
+      <div class="inputs">
+        <button id="bankLayoutSave" class="primary" type="button">另存配置码</button>
+        <button id="bankLayoutCopy" type="button">复制配置码</button>
+        <button id="bankLayoutRemove" type="button">移除所选配置</button>
+      </div>
+      <p id="bankLayoutStatus" class="muted" role="status"></p>
+      <input id="bankLayoutLibrary" type="hidden">
+    </dialog>
     <div class="item-lookup-layout">
       <section class="panel item-lookup-results" aria-label="物品列表">
         <p id="itemLookupCount" class="status muted" aria-live="polite"></p>
@@ -589,6 +673,66 @@
         </div>
       </section>
       <section class="panel item-lookup-detail" id="itemLookupDetail" aria-label="物品详情"></section>
+    </div>
+  </div>
+  <div id="dropChancePage" hidden>
+    <h1>掉落估算</h1>
+    <div class="drop-chance-layout">
+      <section class="panel drop-chance-finder" aria-label="选择掉落物品">
+        <label>物品或来源<input id="dropChanceSearch" type="search" placeholder="搜索物品、宝箱或地点" autocomplete="off"></label>
+        <label>来源类型<select id="dropChanceSourceType">
+          <option value="">全部来源</option><option value="combat">战斗</option>
+          <option value="container">开箱</option><option value="fishing">钓鱼</option><option value="thieving">扒窃</option>
+        </select></label>
+        <p id="dropChanceSearchStatus" class="muted status" role="status"></p>
+        <button type="button" id="dropChanceClearSearch" hidden>清除搜索</button>
+        <ul id="dropChanceSearchResults"></ul>
+        <div id="dropPager" class="item-lookup-pagination" hidden>
+          <button type="button" id="dropPrevious">上一页</button>
+          <button type="button" id="dropNext">下一页</button>
+        </div>
+      </section>
+      <section class="panel drop-chance-estimate">
+        <p id="dropChanceEmpty" class="muted">选择物品后可估算达到目标数量的概率。</p>
+        <div id="dropChanceEstimate" hidden>
+          <h2 id="dropChanceTarget" tabindex="-1"></h2>
+          <label id="dropChanceSourceField" hidden>获取来源<select id="dropChanceSourceChoice"></select></label>
+          <p id="dropChanceSingleSource" class="muted"></p>
+          <div id="dropChanceContainerInfo" class="inputs" hidden></div>
+          <div id="dropChanceFields">
+          <div class="inputs" id="dropChanceCombatControls" hidden>
+            <label>战斗地点<select id="dropChanceArea"></select></label>
+            <label>挂机时长（小时）<input id="dropChanceHours" type="number" min="0.01" max="8760" step="any" value="2" required></label>
+            <label>击杀速度来源<select id="dropChanceRateMode"><option value="loadout">从当前配装估算</option><option value="manual">手动输入</option></select></label>
+            <label id="dropChanceManual" hidden>每小时击杀数<input id="dropChanceRate" type="number" min="0.01" max="1000000" step="any"></label>
+          </div>
+          <div class="inputs" id="dropChanceOtherControls" hidden>
+            <label id="dropChanceRollCountLabel"><span></span><input id="dropChanceRollCount" type="number" min="0" max="10000000" step="1" value="100" required></label>
+            <label id="dropChanceRollRateLabel"><span></span><input id="dropChanceRollRate" type="number" min="0.01" max="1000000" step="any"></label>
+          </div>
+          <div class="inputs">
+            <label>想获得几件<input id="dropChanceQuantity" type="number" min="1" max="100" step="1" value="1" required></label>
+          </div>
+          </div>
+          <div class="drop-estimate-note">
+            <p id="dropChanceRateHint" class="muted"></p>
+            <button type="button" id="dropReset" hidden>恢复自动估算</button>
+          </div>
+          <dl id="dropChanceMetrics" aria-live="polite"></dl>
+          <details class="insight" id="dropChanceGuide">
+            <summary>还要多少次才更有把握？</summary>
+            <div class="table-wrap" id="dropChanceMilestones"></div>
+            <p class="muted">按每次独立掉落估算，差额与本次计划比较。即使有 99% 的机会，也可能没拿到。</p>
+          </details>
+          <section class="insight" id="dropRanking" hidden>
+            <h3>获取效率排行</h3>
+            <label class="check"><input id="dropUnlocked" type="checkbox">只看已解锁来源</label>
+            <p class="muted">按有 90% 的机会拿到所需数量来比较耗时。开箱只比较箱数，未计刷箱时间。</p>
+            <div class="table-wrap" id="dropRanks"></div>
+          </section>
+          <p id="dropChanceCombatNote" class="muted" hidden>掉率使用基础值。自动模式考虑补给、离线上限和生存风险，手动模式使用固定击杀速度。</p>
+        </div>
+      </section>
     </div>
   </div>
   <div id="masteryPage" hidden>
@@ -608,6 +752,10 @@
       <div class="mastery-rank-panel" id="masteryOverview" hidden>
         <p id="masteryRankSummary"></p>
         <p id="masterySummary" class="muted"></p>
+        <details id="masterySharedActions" hidden>
+          <summary>同一行动可推进的任务</summary>
+          <ul id="masterySharedRows"></ul>
+        </details>
         <div class="inputs" id="masteryRankControls" hidden>
           <label>目标等级<select id="masteryRankTarget"></select></label>
           <button id="masterySelectRank" type="button">选择达到该等级的任务</button>
@@ -641,8 +789,11 @@
       <div class="inputs mastery-selection" id="masteryActions" hidden>
         <button id="masterySelectReady" type="button">全选可加入的任务</button>
         <button id="masteryClearSelection" type="button">清除选择</button>
-        <label class="check"><input id="masteryReplaceQueue" type="checkbox">替换当前行动列队</label>
-        <button id="masteryAddSelected" class="primary" type="button" disabled>将所选任务加入行动列队</button>
+        <div class="mastery-queue-buttons" role="group" aria-label="将所选任务加入行动列队">
+          <button id="masteryAddSelected" class="primary" type="button" disabled>追加到当前队列</button>
+          <span class="mastery-queue-separator" aria-hidden="true"></span>
+          <button id="masteryReplaceSelected" class="primary" type="button" disabled>替换当前队列</button>
+        </div>
       </div>
       <p class="status muted" role="status" id="masteryEmpty" hidden>没有符合筛选条件的未完成任务。</p>
       <div class="scroll" id="masteryTable" hidden><table class="mastery-table">
@@ -659,20 +810,42 @@
       <p class="status muted">按当前存档估算首小时产量，计入等级、可识别的加成和库存。</p>
       <p id="questEmpty" class="status muted" hidden>当前游戏数据没有可查看的任务。</p>
     </section>
+    <section id="questRoute" class="panel" hidden></section>
     <div id="questSteps"></div>
   </div>
   <div id="queuePage" hidden>
     <h1>行动列队</h1>
-    <section class="panel">
+    <section class="panel" id="queueLibraryPanel">
       <div class="inputs queue-library">
         <label>已保存队列<select id="queueSelect"></select></label>
         <label>队列名称<input id="queueName" maxlength="40"></label>
         <button type="button" id="queueCreate">新建队列</button>
         <button type="button" id="queueDelete">删除队列</button>
+        <button type="button" id="queueShareOpen">队列分享码</button>
         <label class="check"><input type="checkbox" id="queueRepeat">完成后从头循环</label>
       </div>
+      <dialog class="supply-picker tool-dialog" id="queueShareDialog" aria-labelledby="queueShareTitle">
+        <div class="theme-heading"><h2 id="queueShareTitle">队列分享码</h2><button id="queueShareClose" type="button">关闭</button></div>
+        <label>当前队列分享码<textarea id="queueShareExport" rows="2" readonly></textarea></label>
+        <div class="inputs share-code-tools">
+          <label class="check"><input id="queueShareLoadout" type="checkbox">包含每步的装备和药水</label>
+          <button type="button" id="queueShareCopy">复制分享码</button>
+        </div>
+        <label>导入分享码<textarea id="queueShareImport" rows="3" maxlength="524288" spellcheck="false"></textarea></label>
+        <button type="button" id="queueSharePreview">预览导入</button>
+        <p id="queueShareStatus" class="muted" role="status"></p>
+        <div id="queueShareResult" hidden>
+          <ol id="queueShareSteps" class="tool-preview-list"></ol>
+          <div class="inputs">
+            <label>队列名称<input id="queueShareName" maxlength="40" autocomplete="off"></label>
+            <button type="button" id="queueShareAppend">追加到当前队列</button>
+            <button type="button" id="queueShareSave" class="primary">另存为新队列</button>
+          </div>
+        </div>
+      </dialog>
     </section>
     <section class="panel">
+      <div id="queueComposer">
       <form id="queueAdd" class="inputs">
         <label>技能<select id="queueSkill"></select></label>
         <label>分类<select id="queueCategory"></select></label>
@@ -694,11 +867,19 @@
       </form>
       <label class="check"><input type="checkbox" id="queueQuestActions">显示任务限定行动</label>
       <p id="queueSelectionAccess" class="muted queue-access" role="status" hidden></p>
+      </div>
       <p id="queueEmpty" class="muted">按执行顺序添加挂机行动。</p>
+      <div class="inputs" id="queueBatch" hidden>
+        <label class="check"><input type="checkbox" id="queuePickAll">全选步骤</label>
+        <button type="button" id="queueDuplicate">复制所选</button>
+        <button type="button" id="queueRemoveSelected">删除所选</button>
+        <button type="button" id="queueUndo">撤销上次修改</button>
+        <span class="muted" id="queuePicked" role="status"></span>
+      </div>
       <div id="queueStepsWrap" class="table-wrap" hidden>
-        <table class="production-table">
-          <thead><tr><th>行动</th><th>结束条件</th><th>挂机时长（分钟）</th><th>预计耗时</th><th>步骤调整</th></tr></thead>
-          <tbody id="queueSteps"></tbody>
+        <table class="production-table" role="table" aria-label="队列步骤">
+          <thead class="queue-steps-head" role="rowgroup"><tr role="row"><th role="columnheader">行动</th><th role="columnheader">结束条件</th><th role="columnheader">挂机时长（分钟）</th><th role="columnheader">预计耗时</th><th role="columnheader">步骤调整</th></tr></thead>
+          <tbody id="queueSteps" role="rowgroup"></tbody>
         </table>
       </div>
       <dialog id="queueEditDialog" class="supply-picker queue-edit-dialog" aria-labelledby="queueEditHeading">
@@ -730,26 +911,21 @@
         </form>
       </dialog>
       <p id="queueTotal" class="muted" hidden></p>
-      <section id="queuePreflight" class="queue-preflight" aria-labelledby="queuePreflightTitle" hidden>
-        <strong id="queuePreflightTitle">开工检查</strong>
-        <p id="queuePreflightResult" class="muted"></p>
-        <div hidden><strong>预计会中断</strong><ul id="queuePreflightIssues"></ul></div>
-        <div hidden><strong>预计跳过</strong><ul id="queuePreflightSkipped"></ul></div>
-        <div hidden><strong>条件待确认</strong><ul id="queuePreflightUncertain"></ul></div>
-      </section>
-      <p id="queueWebNote" class="muted" hidden>网页版可保存计划，执行队列请使用 Windows 桌面版。</p>
-      <p id="queueWebRemoteStatus" class="muted" role="status" hidden></p>
-      <p id="queueCompatibility" class="muted" role="status" hidden></p>
-      <p id="queueBridgeUnavailable" class="muted" hidden>无法使用直接挂机，请检查工具安装并重新打开工具。</p>
-      <div id="queueNative" hidden>
-        <div class="inputs">
-          <button type="button" id="queueStart" disabled>开始挂机</button>
+      <input id="queueDraft" type="hidden" value="[]">
+      <input id="queueLibrary" type="hidden">
+    </section>
+    <section id="queueRunPanel" class="panel queue-run-panel">
+      <div class="queue-run-header">
+        <h2>队列运行</h2>
+        <div id="queueNative" class="inputs" hidden>
+          <button type="button" id="queueStart" class="primary" disabled>开始挂机</button>
           <button type="button" id="queueResume" disabled>继续上一轮挂机</button>
           <button type="button" id="queueCancel" hidden>取消队列</button>
           <button type="button" id="queueCancelKeep" hidden>仅取消队列，继续当前行动</button>
         </div>
       </div>
       <p id="queueStatus" class="status muted" role="status" hidden></p>
+      <p id="queueRecovery" class="status muted" hidden></p>
       <progress id="queueProgress" max="1" hidden></progress>
       <div id="queueRoundTiming" hidden>
         <p id="queueRoundTimingText" class="muted"></p>
@@ -759,8 +935,35 @@
         <summary>最近执行记录</summary>
         <ol id="queueRunHistoryRows"></ol>
       </details>
-      <input id="queueDraft" type="hidden" value="[]">
-      <input id="queueLibrary" type="hidden">
+      <details id="queuePreflight" class="queue-preflight" hidden>
+        <summary>开工检查 <small id="queuePreflightBadge" class="muted"></small></summary>
+        <p id="queuePreflightResult" class="muted"></p>
+        <div hidden><strong>预计会中断</strong><ul id="queuePreflightIssues"></ul></div>
+        <div hidden><strong>预计跳过</strong><ul id="queuePreflightSkipped"></ul></div>
+        <div hidden><strong>条件待确认</strong><ul id="queuePreflightUncertain"></ul></div>
+      </details>
+      <div id="queueRunOptions">
+      <div class="inputs" id="queuePlanning" hidden>
+        <label>仓库剩余空位<input type="number" min="0" step="1" id="queueFree" placeholder="选填"></label>
+        <span id="queueCapacity" class="muted" role="status"></span>
+        <button type="button" id="queueRepair" hidden>自动补齐缺料步骤</button>
+      </div>
+      <div class="inputs" id="queueFallbackControls" hidden>
+        <label>完成后继续的行动<select id="queueFallbackAction"></select></label>
+        <small class="muted">仅在本轮正常完成后使用</small>
+      </div>
+      </div>
+      <p id="queueRepairNote" role="status" class="muted" hidden></p>
+      <details class="insight" id="queueReport" hidden>
+        <summary>挂机结算报告</summary>
+        <p id="queueReportInfo"></p>
+        <div class="table-wrap" id="queueReportRows"></div>
+        <p class="muted">按两次存档的净变化统计，包含期间的手动操作，金币不含未售物品</p>
+      </details>
+      <p id="queueWebNote" class="muted" hidden>网页版可保存计划，执行队列请使用 Windows 桌面版。</p>
+      <p id="queueWebRemoteStatus" class="muted" role="status" hidden></p>
+      <p id="queueCompatibility" class="muted" role="status" hidden></p>
+      <p id="queueBridgeUnavailable" class="muted" hidden>无法使用直接挂机，请检查工具安装并重新打开工具。</p>
     </section>
   </div>
   <div id="productionPage" hidden>
@@ -882,18 +1085,20 @@
 <script src="rank.js"></script>
 <script src="production.js"></script>
 <script src="action-queue.js"></script>
+<script src="sharing.js"></script>
+<script src="compatibility.js"></script>
 <script src="statistics.js"></script>
 <script src="xp-progress.js"></script>
 <script src="experience.js"></script>
 <script src="combat-model.js"></script>
 <script src="combat.js"></script>
-<script src="auto-slayer.js"></script>
 <script src="combat-training.js"></script>
 <script src="skill-training.js"></script>
 <script src="shop.js"></script>
 <script src="quests.js"></script>
 <script src="mastery.js"></script>
 <script src="item-lookup.js"></script>
+<script src="drop-chance.js"></script>
 <script src="feedback-credits.js"></script>
 <script src="preferences.js"></script>
 <script src="choices.js"></script>

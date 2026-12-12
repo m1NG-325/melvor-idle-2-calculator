@@ -42,6 +42,12 @@ function productAvailable(entry) {
   return entry.Item && entry.Chance !== 0 && entry.Weight !== 0 && entry.Quantity !== 0 && entry.MaxQuantity !== 0;
 }
 
+function weightedQuestProducts(entries, chance = 1) {
+  const table = (entries ?? []).filter(row => row.Weight > 0);
+  const total = table.reduce((sum, row) => sum + row.Weight, 0);
+  return table.filter(productAvailable).map(row => ({ ...row, probability: chance * row.Weight / total }));
+}
+
 function makeQuestGuide(data) {
   const { Objects: objects, EntityConfig: config } = data;
   const indexes = new Map();
@@ -90,11 +96,15 @@ function makeQuestGuide(data) {
       if (!productAvailable(entry)) continue;
       const id = localId(entry.Item);
       if (!sources.has(id)) sources.set(id, new Map());
-      const key = [where.skill, where.target, where.area, where.variant, where.kind, where.upgrade].join(':');
+      const key = [where.skill, where.target, where.area, where.variant, where.kind, where.upgrade, where.completion].join(':');
       const min = entry.Quantity ?? entry.MinQuantity;
       const max = entry.Quantity ?? entry.MaxQuantity ?? min;
       const previous = sources.get(id).get(key);
+      const chances = { ...previous?.chances };
+      if (entry.probability > 0) chances[entry.roll ?? 'default'] = Math.min(1,
+        (chances[entry.roll ?? 'default'] ?? 0) + entry.probability);
       sources.get(id).set(key, { ...where,
+        ...(Object.keys(chances).length && { chances }),
         min: Number.isFinite(min) ? Math.min(previous?.min ?? min, min) : previous?.min,
         max: Number.isFinite(max) ? Math.max(previous?.max ?? max, max) : previous?.max });
     }
@@ -136,15 +146,23 @@ function makeQuestGuide(data) {
       addProducts([row.BarItem, row.StoneItem, row.EssenceItem].filter(Boolean).map(Item => ({ Item })),
         { ...where, kind: 'modifierDrop' });
     } else if (skill === 'Fishing') {
-      addProducts(row.RandomProducts, where);
-      addProducts(row.SpecialProducts, { ...where, kind: 'drop' });
+      addProducts(weightedQuestProducts(row.RandomProducts, row.FishChance), where);
+      let remaining = 1;
+      const special = [...(row.SpecialProducts ?? [])].sort((a, b) => a.Chance - b.Chance);
+      for (const entry of special) {
+        const probability = entry.Chance * remaining;
+        addProducts([{ ...entry, probability }], { ...where, kind: 'drop' });
+        remaining *= 1 - entry.Chance;
+      }
       if (row.JunkItem && !(row.FishChance >= 1)) {
-        addProducts([{ Item: row.JunkItem }], { ...where, kind: 'drop' });
+        addProducts([{ Item: row.JunkItem, probability: 1 - row.FishChance }], { ...where, kind: 'drop' });
       }
     } else if (skill === 'Thieving') {
-      if (row.BaseCommonLootChance > 0) addProducts(row.CommonDropTable, { ...where, kind: 'drop' });
-      if (row.BaseRareLootChance > 0) addProducts(row.RareDropTable, { ...where, kind: 'drop' });
-      addProducts(row.CompletionDropTable, { ...where, kind: 'drop' });
+      if (row.BaseCommonLootChance > 0) addProducts(weightedQuestProducts(row.CommonDropTable, row.BaseCommonLootChance)
+        .map(entry => ({ ...entry, roll: 'common' })), { ...where, kind: 'drop' });
+      if (row.BaseRareLootChance > 0) addProducts(weightedQuestProducts(row.RareDropTable, row.BaseRareLootChance)
+        .map(entry => ({ ...entry, roll: 'rare' })), { ...where, kind: 'drop' });
+      addProducts(weightedQuestProducts(row.CompletionDropTable), { ...where, kind: 'drop', completion: true });
     } else if (skill === 'Hunting') {
       addUses([{ Item: row.PreferredBait }], where, 'bait');
       addUses([{ Item: row.Tool }], where, 'tool');
@@ -278,7 +296,8 @@ function makeQuestGuide(data) {
     const ammoType = caps['MelvorBase:Weapon']?.RequiredAmmoType;
     if (ammunition.has(ammoType)) addUses(ammunition.get(ammoType), { ...where, skill: 'Combat' }, 'ammo');
     if (openable) {
-      const contents = [...(openable.AlwaysDrops ?? []), ...(openable.DropTable ?? [])];
+      const contents = [...(openable.AlwaysDrops ?? []).map(entry => ({ ...entry, probability: 1, roll: 'guaranteed' })),
+        ...weightedQuestProducts(openable.DropTable)];
       addProducts(contents, { ...source(null, 'Item', row, 'open', undefined, [openable]), container: row.Id });
       addUses([{ Item: row.Id }], where, 'container', contents.filter(productAvailable).map(entry => localId(entry.Item)));
     }
@@ -330,6 +349,7 @@ function makeQuestGuide(data) {
   }
   const quests = questRows.map(row => ({
     id: row.Id, name: row.DisplayName, category: label('QuestCategory', row.Category),
+    requirementGroups: [row.Requirements, row.DisplayRequirements].filter(group => group?.length).map(normalizeRequirements),
     steps: (row.Steps ?? []).map(step => ({
       id: step.Id,
       tasks: (step.TasksInOrder ?? []).map(task => ({ id: task.Id, objectives: [

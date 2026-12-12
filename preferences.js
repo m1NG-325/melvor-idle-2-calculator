@@ -1,17 +1,17 @@
 const preferenceFields = [
-  'hours', 'metric', 'sell', 'sellFishingSpecial', 'includeRiskyThieving', 'filter', 'search', 'item', 'quantity', 'action',
+  'hours', 'metric', 'sell', 'sellFishingSpecial', 'includeRiskyThieving', 'filter', 'search', 'idleScope', 'item', 'quantity', 'action',
   'shopScope', 'shopPurchaseFilter', 'shopSearch', 'shopShortages', 'shopQueueableOnly', 'shopLayout', 'questChoice',
   'productionTarget', 'productionFocus', 'productionMode', 'productionHours', 'productionQuantity', 'productionReserve',
   'productionStock', 'productionSellByproducts', 'productionComparisonItems', 'productionBankItems',
-  'statisticsSearch', 'itemLookupSort',
+  'statisticsSearch', 'itemLookupSort', 'bankLayoutLibrary',
   'masterySkill', 'masteryDifficulty', 'masterySort', 'masteryShowManual',
   'xpIgnoreStock',
   'queueDraft', 'queueLibrary', 'queueName', 'queueRepeat', 'queueSkill', 'queueCategory', 'queueQuestActions',
   'combatTrainingSkill',
-  'combatIncludeQuestLocations', 'combatLocationFilter', 'combatTarget', 'combatAreaChoice', 'combatRateMode', 'combatKillRate', 'combatHours', 'combatCap', 'combatCollect', 'combatSell',
+  'combatIncludeQuestLocations', 'combatLocationFilter', 'combatTarget', 'combatAreaChoice', 'combatRateMode', 'combatKillRate', 'combatCap', 'combatCollect', 'combatSell',
   'idleStock'
 ];
-const preferenceDetails = ['levelSettings', 'inventorySettings', 'calculationScope', 'keptDropSettings', 'combatLoadout', 'combatAttributes', 'combatBreakdown'];
+const preferenceDetails = ['levelSettings', 'inventorySettings', 'calculationScope', 'keptDropSettings'];
 let preferences = {};
 let preferencesReady = false;
 let preferencesTimer;
