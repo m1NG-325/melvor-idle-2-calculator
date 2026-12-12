@@ -596,7 +596,7 @@ function initUpdateNotices() {
     if (document.hidden || document.querySelector('dialog[open]') || seen && compareNoticeVersions(version, seen) <= 0) return;
     const reload = compareNoticeVersions(version, current) > 0;
     show(version, notes, { reload,
-      releases: 'https://github.com/m1NG-325/melvor-idle-2-calculator/blob/main/docs/releases/Release-v' + version + '.md' });
+      releases: 'https://github.com/m1NG-325/melvor-idle-2-calculator/releases/tag/v' + version });
     seen = version;
     writeNotice(version);
   }

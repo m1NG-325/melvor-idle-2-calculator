@@ -1,2 +1,15 @@
 bin/
 obj/
+
+# Local release notes, packages and user data
+/Release-v*.md
+/docs/releases/
+/docs/local-release-archive/
+/Melvor-Idle-2-Calculator-*.zip
+/.calculator-updates/
+/.update-notice-*
+/calculator-*.json
+/calculator-*.json.gz
+/calculator-*.txt
+/Melvor-Idle-2-Calculator.log*
+/CalculatorQueueBridge.dll
