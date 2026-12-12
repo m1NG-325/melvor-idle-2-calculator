@@ -1040,3 +1040,18 @@ td .xp-progress { min-width: 10rem; }
 }
 #queuePreflight > div { margin-block-start: .6rem; }
 #shopQueueStatus { white-space: pre-line; }
+
+/* 自动屠杀：任务卡片、克制建议与预设列表 */
+.auto-slayer-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-block: .5rem; }
+.auto-slayer-actions button { padding: .35rem .8rem; cursor: pointer; }
+.auto-slayer-row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: baseline;
+  padding: .5rem .75rem; border: 1px solid var(--line); border-radius: .5rem; margin-block: .3rem;
+  background: var(--choice-surface); }
+.auto-slayer-row strong { min-width: 5.5rem; color: var(--accent-text); }
+.auto-slayer-row.is-current { border-left: 3px solid var(--aqua); }
+.auto-slayer-row.is-recommended { border-color: var(--aqua); background: var(--aqua-tint); }
+.auto-slayer-advice { padding: .5rem .25rem; }
+.auto-slayer-recommend { display: grid; gap: .35rem; padding: .75rem 1rem;
+  border: 1px solid var(--accent-line); border-radius: .6rem; background: var(--choice-surface); }
+.auto-slayer-recommend strong { color: var(--aqua); }
+.auto-slayer-loadouts { display: grid; gap: .15rem; }

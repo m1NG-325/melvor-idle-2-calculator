@@ -856,26 +856,28 @@ async function init() {
   preferences = await get('preferences').catch(() => ({}));
   uiLanguage = requestedLanguage ?? supportedLanguage(preferences.language) ?? uiLanguage;
   experienceSection = preferences.fields?.xpSection === 'combat' ? 'combat' : 'skills';
-  if (!location.hash && ['#combat', '#shop', '#quests', '#mastery', '#experience', '#ranking-page', '#production', '#statistics', '#action-queue', '#item-lookup', '#feedback-credits'].includes(preferences.page)) {
+  if (!location.hash && ['#combat', '#shop', '#quests', '#mastery', '#experience', '#ranking-page', '#production', '#statistics', '#action-queue', '#item-lookup', '#auto-slayer', '#feedback-credits'].includes(preferences.page)) {
     history.replaceState(null, '', preferences.page);
   }
   initTheme();
   function showPage() {
     const requested = { '#shop': 'shop', '#quests': 'quests', '#mastery': 'mastery', '#experience': 'xp', '#combat': 'combat', '#production': 'production',
-      '#statistics': 'statistics', '#action-queue': 'queue', '#item-lookup': 'itemLookup',
+      '#statistics': 'statistics', '#action-queue': 'queue', '#item-lookup': 'itemLookup', '#auto-slayer': 'autoSlayer',
       '#feedback-credits': 'feedbackCredits' }[location.hash.split('/')[0]] ?? 'rank';
     const page = requested === 'feedbackCredits' && !feedbackCredits ? 'rank' : requested;
     showExperienceSection();
-    for (const key of ['rank', 'xp', 'shop', 'combat', 'quests', 'mastery', 'production', 'statistics', 'queue', 'itemLookup', 'feedbackCredits']) {
+    for (const key of ['rank', 'xp', 'shop', 'combat', 'autoSlayer', 'quests', 'mastery', 'production', 'statistics', 'queue', 'itemLookup', 'feedbackCredits']) {
       byId(key + 'Page').hidden = key !== page;
       const link = byId(key + 'Link');
       if (key === page) {
         link.setAttribute('aria-current', 'page');
         byId('activePage').textContent = t({ rank: '挂机收益', xp: '经验收益', shop: '商店升级', combat: '战斗收益',
+          autoSlayer: '自动屠杀',
           quests: '任务材料', mastery: '精通任务', production: '连锁产线', statistics: '数据统计', queue: '行动列队', itemLookup: '物品检索',
           feedbackCredits: '反馈鸣谢' }[page]);
       } else link.removeAttribute('aria-current');
     }
+    if (page === 'autoSlayer') void refreshAutoSlayer();
     if (page === 'xp' && experienceSection === 'combat') updateCombatTraining();
     if (page === 'xp' && experienceSection === 'skills') renderExperience();
     if (page === 'itemLookup') syncItemLookupHash();

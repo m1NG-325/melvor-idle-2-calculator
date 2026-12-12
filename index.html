@@ -72,6 +72,12 @@
           <path d="m4 20 5-5m-3-1 4 4m-2-3L19 4l2-1-1 5-9 9M20 20l-5-5m3-1-4 4M9 12 4 7 3 3l4 1 5 5"/>
         </svg><span>战斗收益</span>
       </a>
+      <a id="autoSlayerLink" href="#auto-slayer">
+        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>
+          <path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>
+        </svg><span>自动屠杀</span>
+      </a>
       <a id="xpLink" href="#experience">
         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="M4 20h16M6 16v-3m6 3v-6m6 6v-4M5 9l5-5 4 3 5-4m-4 0h4v4"/>
@@ -499,6 +505,28 @@
       </div>
     </div>
   </div>
+  <div id="autoSlayerPage" hidden>
+    <h1>自动屠杀</h1>
+    <section class="panel">
+      <p class="muted">读取游戏里进行中的屠杀任务，按战斗三角（近战克远程、远程克魔法、魔法克近战）算出应当使用的装备预设。默认只做建议，不会改动游戏；打开「自动切换预设」后才会在你切到本页时按建议换装。</p>
+      <p class="muted">预设类型按名字判断：游戏里的装备预设名请包含「近战 / 远程 / 魔法」（或 Melee / Ranged / Magic），例如「远程-弓」。</p>
+      <div class="auto-slayer-actions">
+        <button id="autoSlayerRefresh" type="button">读取屠杀状态</button>
+        <button id="autoSlayerSwap" type="button" disabled>切换到克制预设</button>
+        <label class="check"><input id="autoSlayerAutoSwap" type="checkbox">自动切换预设</label>
+      </div>
+      <p id="autoSlayerStatus" class="status muted" aria-live="polite"></p>
+    </section>
+    <section class="panel" id="autoSlayerResult" hidden>
+      <h2>当前任务</h2>
+      <div id="autoSlayerTask"></div>
+      <h2>克制建议</h2>
+      <div id="autoSlayerAdvice" class="auto-slayer-advice"></div>
+      <h2>装备预设</h2>
+      <div id="autoSlayerLoadouts" class="auto-slayer-loadouts"></div>
+    </section>
+    <p id="autoSlayerEmpty" class="status muted" hidden>还没有读取到屠杀状态。</p>
+  </div>
   <div id="shopPage" hidden>
     <h1>商店升级</h1>
     <div class="shop-overview">
@@ -859,6 +887,7 @@
 <script src="experience.js"></script>
 <script src="combat-model.js"></script>
 <script src="combat.js"></script>
+<script src="auto-slayer.js"></script>
 <script src="combat-training.js"></script>
 <script src="skill-training.js"></script>
 <script src="shop.js"></script>
