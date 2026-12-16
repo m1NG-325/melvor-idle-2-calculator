@@ -7,6 +7,25 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
+test('queue falls back to a temporary copy only for link failures', async () => {
+  const { stageForQueue } = require('../game-bridge.cjs');
+  const signal = new AbortController().signal;
+  const failures = [];
+  const result = await stageForQueue('game', signal, (_, info) => failures.push(info.method), async (_, opts) => {
+    if (failures.length < 2) throw Object.assign(new Error(), { code: failures.length ? 'EPERM' : 'EXDEV' });
+    assert.equal(opts.root, os.tmpdir());
+    return 'ready';
+  });
+  assert.deepEqual(failures, ['hardlink', 'symlink']);
+  assert.equal(result, 'ready');
+  let attempts = 0;
+  await assert.rejects(stageForQueue('game', signal, () => {}, async () => {
+    attempts++;
+    throw new Error('bridge-override-conflict');
+  }), /bridge-override-conflict/);
+  assert.equal(attempts, 1);
+});
+
 const targets = new Map([
   ['Woodcutting:YewTree', { skill: 'Woodcutting', target: 'MelvorBase:YewTree' }],
   ['Fishing:ShallowPools', { skill: 'Fishing', target: 'MelvorBase:ShallowPools' }]

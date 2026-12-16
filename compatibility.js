@@ -19,7 +19,9 @@ function renderCompatibility() {
       catalog.checksumMismatch ? '游戏数据可读取，但完整性校验有差异。结果可能不完整。' :
         webMode ? '计算使用网页当前的数据版本。' : '游戏数据已读取，可以正常计算。';
   const queue = report?.changed ? '请重启工具读取新构建。校验通过后才能执行队列。' : {
-    compatible: '游戏运行文件已通过队列校验。执行前仍要选择有效存档。',
+    compatible: profile?.unverified ? '存档格式尚未验证，暂时无法挂机。请检查工具更新。' :
+      profile?.characterId && !profileReadError ? '游戏运行文件和当前存档均已通过队列校验。' :
+        '游戏运行文件已通过队列校验。执行前仍要选择有效存档。',
     incompatible: '当前运行文件未通过校验。仍可规划队列。若曾修改过运行文件，可用 Steam 验证完整性后重测。',
     unknown: '暂时无法确认运行文件。检查游戏是否安装完整，再点重新检测。',
     unavailable: '当前只可规划队列。执行需要支持的 Windows 游戏安装。'
