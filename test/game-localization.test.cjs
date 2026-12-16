@@ -3,6 +3,16 @@ const { test } = require('node:test');
 const { translateLocale, officialLocaleEntries, translateBasePackage } = require('../game-localization.cjs');
 const dictionary = require('../vendor/own-game-zh.json');
 
+test('27435141 updates fuzzy English labels and precision only with verified replacements', () => {
+  const original = '#, fuzzy, c-format\nmsgid "Full Cut Rewards"\nmsgstr "On Cut Rewards"\n\n' +
+    '#, fuzzy\nmsgid "{0:P4}"\nmsgstr "{0:P0}"\n\n#, fuzzy\nmsgid "Unknown {0}"\nmsgstr "Old"';
+  const official = officialLocaleEntries('msgid "{0:P4}"\nmsgstr "{0:P4}"\n\nmsgid "Unknown {0}"\nmsgstr "缺少参数"');
+  const text = translateLocale(original, {}, '1'.repeat(32), [], official).bytes.toString();
+  assert.ok(text.includes('#, c-format\nmsgid "Full Cut Rewards"\nmsgstr "砍倒后获得"'));
+  assert.ok(text.includes('msgstr "{0:P4}"'));
+  assert.ok(text.includes('#, fuzzy\nmsgid "Unknown {0}"'));
+});
+
 test('the grain correction supersedes the official mistranslation in both the locale and item display data', () => {
   const po = 'msgid "Grain"\nmsgid_plural "Grain"\nmsgstr[0] "胭脂虫"\nmsgstr[1] "胭脂虫"';
   const official = officialLocaleEntries(po);
@@ -108,4 +118,16 @@ test('missing runtime messages are added once for each context and plural forms 
   assert.equal([...result.matchAll(/^msgid "Dismiss"/gm)].length, 2);
   assert.match(result, /msgctxt "Notification"\nmsgid "Dismiss"\nmsgstr "关闭"/);
   assert.match(result, /msgid_plural "Tasks"\nmsgstr\[0\] "任务"\nmsgstr\[1\] "多项任务"/);
+});
+
+test('only the current runtime patch is shipped and its hashes match queue verification', () => {
+  const { queueRuntimes, localizeRuntime } = require('../game-runtime.cjs');
+  const vendor = require('node:path').join(__dirname, '../vendor');
+  const patches = require('node:fs').readdirSync(vendor).filter(name => name.startsWith('game-runtime-zh-duration-'));
+  assert.deepEqual(patches, ['game-runtime-zh-duration-27435141.json']);
+  const delta = Buffer.from(require('../vendor/' + patches[0]).data, 'base64');
+  assert.equal(delta.toString('ascii', 0, 8), 'M2ZHDP02');
+  assert.equal(queueRuntimes.get(delta.toString('hex', 24, 56)), Number(delta.readBigUInt64LE(8)));
+  assert.equal(queueRuntimes.get(delta.toString('hex', 56, 88)), Number(delta.readBigUInt64LE(16)));
+  assert.equal(localizeRuntime(Buffer.alloc(11856272)), undefined);
 });

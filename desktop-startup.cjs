@@ -66,7 +66,7 @@ async function acquireDesktopRun(root) {
     }
     let raw, existing;
     try { raw = fs.readFileSync(file, 'utf8'); existing = JSON.parse(raw); } catch { /* Startup may be writing the record. */ }
-    if (Number.isSafeInteger(existing?.pid) && existing.pid > 0) {
+    if (Number.isSafeInteger(existing?.pid) && existing.pid > 0 && existing.pid <= 0x7fffffff) {
       try {
         process.kill(existing.pid, 0);
         if (/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/$/.test(existing.url ?? '')) return { existing: existing.url };
@@ -76,10 +76,19 @@ async function acquireDesktopRun(root) {
           continue;
         }
       }
+    } else if (raw !== undefined) {
+      // A crash during the initial write can leave an empty or truncated record.
+      // Never remove a fresh record while another process is publishing its URL.
+      try {
+        if (Date.now() - fs.statSync(file).mtimeMs > 30000 && fs.readFileSync(file, 'utf8') === raw) {
+          fs.unlinkSync(file);
+          continue;
+        }
+      } catch { /* Another launcher may have reclaimed it. */ }
     }
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  throw new Error('another-calculator-starting');
+  throw new Error('工具正在启动或后台助手尚未就绪，请稍后重试。 / Calculator startup is still pending. Please try again shortly.');
 }
 
 module.exports = { createDesktopStartup, acquireDesktopRun };

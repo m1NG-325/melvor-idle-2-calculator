@@ -1220,7 +1220,9 @@ body:has(#dropChancePage:not([hidden])) {
 #dropChanceMetrics dt { color: var(--muted); font-size: .85rem; }
 #dropChanceMetrics dd { margin: .25rem 0 0; color: var(--accent-text); font-weight: 700; overflow-wrap: anywhere; }
 @media (max-width: 780px) {
-  .idle-best-plan-summary { align-items: start; }
+  .idle-best-plan-summary { align-items: start; flex-wrap: wrap; }
+  #idleBestPlanQueue { max-width: 100%; flex-shrink: 1; }
+  #idleBestPlanQueue button { white-space: normal; overflow-wrap: anywhere; }
   .queue-run-header .inputs, .idle-best-plan-tools { max-width: 100%; }
   .drop-chance-layout { grid-template-columns: minmax(0, 1fr); }
   .drop-chance-layout > .panel + .panel { margin-top: 0; }

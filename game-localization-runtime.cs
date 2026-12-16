@@ -13,6 +13,22 @@ internal static class LocalizeRuntime
     {
         using var assembly = AssemblyDefinition.ReadAssembly(args[0]);
         var module = assembly.MainModule;
+        // Build 27435141 already localizes intervals and several labels through PO.
+        if (args.Length == 4 && args[3] == "27435141")
+        {
+            LocalizeDurations(module, args[2]);
+            var label = module.GetTypes().Single(t => t.Name == "HuntingJournalCollectablesView")
+                .Methods.Single(f => f.Name == "AddCollectableToList").Body.Instructions
+                .Single(i => i.Operand is MethodReference setter && setter.Name == "set_AutowrapMode");
+            if (label.Previous.Previous.OpCode == OpCodes.Ldc_I4_2)
+                label.Previous.Previous.OpCode = OpCodes.Ldc_I4_3;
+            var tracking = module.GetTypes().Single(t => t.Name == "TrackerComponentFooterView")
+                .Methods.Single(f => f.Name == "UpdateTimePeriodOptions");
+            tracking.Body.Instructions.Single(i => Equals(i.Operand, "Select Tracking Period")).Operand = "选择统计时段";
+            LocalizeTabs(module);
+            assembly.Write(args[1], new WriterParameters { Timestamp = 0 });
+            return;
+        }
         if (args.Length == 3)
         {
             LocalizeDurations(module, args[2]);
@@ -24,6 +40,12 @@ internal static class LocalizeRuntime
         interval.Body.Instructions.Single(instruction => instruction.OpCode == OpCodes.Ldstr &&
             Equals(instruction.Operand, "s")).Operand = "秒";
 
+        LocalizeTabs(module);
+        assembly.Write(args[1]);
+    }
+
+    private static void LocalizeTabs(ModuleDefinition module)
+    {
         var tab = module.GetType("GamesByMalcs.Melvor2.Entities.Bank.TabButton")
             .Methods.Single(method => method.Name == "UpdateTab");
         var display = tab.Body.Instructions.Single(instruction => instruction.Operand is MethodReference method &&
@@ -34,7 +56,6 @@ internal static class LocalizeRuntime
         il.InsertBefore(display, il.Create(OpCodes.Ldstr, "分页 $1"));
         il.InsertBefore(display, il.Create(OpCodes.Call, module.ImportReference(replace)));
         tab.Body.MaxStackSize += 2;
-        assembly.Write(args[1]);
     }
 
     private static void LocalizeDurations(ModuleDefinition module, string library)
