@@ -281,11 +281,6 @@ const english = {
   '收益计算': 'Calculations',
   '游戏汉化': 'Game Translation',
   '当前角色存档已读取。': 'The current character save was loaded.',
-  '游戏运行文件和当前存档均已通过队列校验。': 'Game files and the current save passed the queue compatibility checks.',
-  '存档格式尚未验证，暂时无法挂机。请检查工具更新。': 'This save format is unverified. Check for updates before starting a queue.',
-  '请先选择角色存档，再开始挂机。': 'Select a character save before starting a queue.',
-  '请检查队列中第 {step} 步的行动和结束条件。': 'Check the action and end condition in step {step}.',
-  '请选择可执行的行动并设置结束条件。': 'Choose a supported action and set an end condition.',
   '已读取可识别的数据。这个存档格式尚未验证，结果可能不完整。': 'Recognized data was loaded. This save format is unverified, so results may be incomplete.',
   '这次读取失败，仍在显示上次读到的角色。请重新读取或手动选存档。': 'The latest read failed. The previous character is still shown. Reload or select a save file.',
   '最近一次读取失败。可重新读取或手动选存档。': 'The latest read failed. Reload or select a save file.',
@@ -919,10 +914,8 @@ const english = {
   '游戏未能载入所选存档，请检查游戏中的提示。': 'The game could not load the selected save. Check the message in the game.',
   '等待角色载入超时，队列已停止。': 'Loading the character timed out and the queue stopped.',
   '游戏载入的存档与手动选择的文件不一致。请导入选中的文件后重试。': 'The game save differs from the file selected in the calculator. Import the selected file and try again.',
-  '无法准备游戏文件。请检查游戏文件完整性和临时目录权限，详情见运行日志。':
-    'Could not prepare game files. Verify the installation and temporary folder permissions. See the runtime log for details.',
-  '磁盘空间不足，无法创建队列临时文件。请清理游戏盘和系统临时目录所在磁盘。':
-    'Not enough space for temporary queue files. Free space on the game and system temporary drives.',
+  '无法链接已安装的游戏。请检查游戏目录权限；跨盘符号链接可能需要 Windows 开发人员模式。':
+    'Could not link to the installed game. Check folder permissions. Cross-drive symbolic links may require Windows Developer Mode.',
   '按时长': 'Elapsed Time',
   '获得物品': 'Items Gained',
   '达到等级': 'Target Level',

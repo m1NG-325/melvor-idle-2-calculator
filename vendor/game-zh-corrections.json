@@ -1,10 +1,4 @@
 {
-  "Observe [b][color=#{ProgressColor}]{Current:N0} / {Max:N0}[/color][/b] [b]{EventName}[/b] (Event)": "观测[b]{EventName}[/b]事件 [b][color=#{ProgressColor}]{Current:N0} / {Max:N0}[/color][/b] 次",
-  "Observe [b][color=#{ProgressColor}]{Current:N0} / {Max:N0}[/color][/b] [b]{EventName}[/b] (Event) in [img height=1.25em]{EntityIcon}[/img] [b]{EntityName}[/b]": "在[img height=1.25em]{EntityIcon}[/img][b]{EntityName}[/b]中观测[b]{EventName}[/b]事件 [b][color=#{ProgressColor}]{Current:N0} / {Max:N0}[/color][/b] 次",
-  "Full Cut Rewards": "砍倒后获得",
-  "Queue Mastery Guild Task Notifications": "依次显示精通公会任务通知",
-  "Whether the notifications relating to Mastery Guild Tasks should be queued instead of showing all at once.": "开启后，精通公会任务通知会依次显示，避免同时弹出。",
-  "{Value:+0.##%;-#.##%} Trap success chance in {LocComponent.Entity.DisplayName}": "{Value:+0.##%;-#.##%} 陷阱成功概率（{LocalContext.Component.Entity.DisplayName}）",
   "Grain": "谷物",
   "Prime Woodcutter": "首席木匠",
   "首席木匠首席": "首席木匠",

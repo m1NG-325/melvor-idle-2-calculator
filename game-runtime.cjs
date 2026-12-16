@@ -33,11 +33,7 @@ const ranchingRuntimeTexts = [
   ['Dead in\n{0:numbertime(ms):auto abbr noless:}', '寿命剩余\n{0:numbertime(ms):auto abbr noless:}'],
   ['Animals: {0:N0}/{1:N0}', '动物：{0:N0}/{1:N0}']
 ];
-const stock274 = '7008754a3b37326778812da123b7c0ffd0a30c757095621e76b7de4c088ba019';
-const chinese274 = '1e4d3290e14d360db02511c3f5fe7609c77c799dcb75eb1bbfaadee293ba3b32';
 const queueRuntimes = new Map([
-  [stock274, 15506832],
-  [chinese274, 15497216],
   [build27079290Runtime, build27079290Size],
   [build27079290Localized, build27079290Size],
   [build27079290Duration, build27079290DurationSize],
@@ -54,7 +50,6 @@ const queueRuntimes = new Map([
 ]);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const localizableRuntimes = new Map([
-  [stock274, queueRuntimes.get(stock274)],
   [build27079290Runtime, build27079290Size],
   [build27079290Localized, build27079290Size],
   [build27079290Duration, build27079290DurationSize],
@@ -63,16 +58,14 @@ const localizableRuntimes = new Map([
   [build27079290TreeHealth, build27079290DurationSize]
 ]);
 function needsRuntimeLocalization(original) {
-  return [...localizableRuntimes.values()].includes(original.length) &&
+  return (original.length === build27079290Size || original.length === build27079290DurationSize) &&
     localizableRuntimes.get(digest(original)) === original.length;
 }
 
 function localizeRuntime(original) {
-  if (![...localizableRuntimes.values()].includes(original.length)) return undefined;
+  if (original.length !== build27079290Size && original.length !== build27079290DurationSize) return undefined;
   const hash = digest(original);
   if (localizableRuntimes.get(hash) !== original.length) return undefined;
-  if (hash === stock274) return applyRuntimeDelta(original,
-    require('./vendor/game-runtime-zh-duration-27435141.json').data, stock274, chinese274, queueRuntimes.get(chinese274));
   let localized = Buffer.from(original);
   if (hash === build27079290TreeHealth) return wrapHuntingCollectableNames(localized);
   if (hash === build27079290Runtime) {

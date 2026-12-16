@@ -138,25 +138,7 @@ async function prepareLinkedGame(game, { signal, assemblyFile, link = fs.link, r
   }
 }
 
-const linkFallbackErrors = new Set(['EPERM', 'EACCES', 'EROFS', 'ENOTSUP', 'EINVAL', 'EXDEV', 'EMLINK', 'ENOSYS']);
-
-async function stageForQueue(game, signal, report, prepare = prepareLinkedGame) {
-  const root = os.tmpdir();
-  const attempts = [
-    ['hardlink', {}],
-    ['symlink', { root, link: (from, to) => fs.symlink(from, to, 'file') }],
-    ['copy', { root, link: (from, to) => fs.copyFile(from, to, fs.constants.COPYFILE_EXCL) }]
-  ];
-  for (const [method, options] of attempts) {
-    signal.throwIfAborted();
-    try {
-      return await prepare(game, { signal, ...options });
-    } catch (error) {
-      report('queue_stage_failed', { method, code: error.code, syscall: error.syscall });
-      if (signal.aborted || method === 'copy' || !linkFallbackErrors.has(error.code)) throw error;
-    }
-  }
-}
+const linkFallbackErrors = new Set(['EPERM', 'EACCES', 'EROFS', 'ENOTSUP', 'EINVAL', 'EXDEV', 'EMLINK']);
 
 async function closeInstalledGame(executable, linkedExecutable, signal) {
   const script = `
@@ -205,7 +187,6 @@ function createGameBridge(game, { report = () => {} } = {}) {
       await verifyBridgeRuntime(assembly, signal);
     } catch (error) {
       if (signal.aborted || error.message === 'bridge-build') throw error;
-      report('queue_runtime_read_failed', { code: error.code, syscall: error.syscall });
       throw new Error('direct-link-failed', { cause: error });
     }
     const { stdout } = await promisify(execFile)('tasklist.exe', [
@@ -215,12 +196,18 @@ function createGameBridge(game, { report = () => {} } = {}) {
     const localRoot = os.tmpdir();
     let stage;
     try {
-      stage = await stageForQueue(game, signal, report);
+      try {
+        stage = await prepareLinkedGame(game, { signal });
+      } catch (error) {
+        if (signal.aborted || !linkFallbackErrors.has(error.code)) throw error;
+        stage = await prepareLinkedGame(game, { signal, root: localRoot,
+          link: (from, to) => fs.symlink(from, to, 'file') });
+      }
       await verifyBridgeRuntime(path.join(stage.directory, runtimeFolder(bridgeAssembly), gameAssembly + '.dll'), signal);
     } catch (error) {
       await stage?.cleanup?.();
       if (signal.aborted || ['bridge-build', 'bridge-package', 'bridge-override-conflict'].includes(error.message)) throw error;
-      throw new Error(error.code === 'ENOSPC' ? 'queue-no-space' : 'direct-link-failed', { cause: error });
+      throw new Error('direct-link-failed');
     }
     let directory;
     let child;
@@ -292,4 +279,4 @@ function createGameBridge(game, { report = () => {} } = {}) {
   return { connect, send, restart, connected: () => Boolean(session && session.child.exitCode === null && session.child.signalCode === null) };
 }
 
-module.exports = { directQueueSkills, createGameBridge, prepareLinkedGame, stageForQueue, hasBridgeAssembly, verifyBridgeRuntime };
+module.exports = { directQueueSkills, createGameBridge, prepareLinkedGame, hasBridgeAssembly, verifyBridgeRuntime };

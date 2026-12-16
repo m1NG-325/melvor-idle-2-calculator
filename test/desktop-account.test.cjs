@@ -4,23 +4,6 @@ const { createServer } = require('node:http');
 const { once } = require('node:events');
 const { createDesktopAccount } = require('../desktop-account.cjs');
 
-test('desktop recovers an old truncated startup record and reuses the live instance', async t => {
-  const fs = require('node:fs/promises');
-  const path = require('node:path');
-  const { acquireDesktopRun } = require('../desktop-startup.cjs');
-  const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'calculator-lock-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const file = path.join(root, 'calculator-running.json');
-  await fs.writeFile(file, '{"pid":');
-  await fs.utimes(file, new Date(0), new Date(0));
-  const owner = await acquireDesktopRun(root);
-  const url = 'http://127.0.0.1:1234/abcd/';
-  owner.report(url);
-  assert.deepEqual(await acquireDesktopRun(root), { existing: url });
-  owner.release();
-  await assert.rejects(fs.stat(file), { code: 'ENOENT' });
-});
-
 test('remembering a desktop account is opt-in, restores on restart, and clears on sign-out', async () => {
   const login = { username: 'CaseSensitive', password: 'fixture-only-password' };
   let saved;

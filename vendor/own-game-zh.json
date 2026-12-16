@@ -11955,7 +11955,7 @@
   "Equipment tooltips will always show the Item Stats panel, instead of only while holding Shift.": "装备提示会始终显示物品属性面板，无需按住 Shift 键。",
   "Show found items in openable item drops": "在容器掉落列表中标记已发现物品",
   "Shows a checkmark next to items you have already found when viewing the drops of an openable item.": "查看可开启物品的掉落列表时，在已发现的物品旁显示勾号。",
-  "Queue Mastery Guild Task Notifications": "依次显示精通公会任务通知",
+  "Queue Mastery Guild Task Notifications": "将精通公会任务通知排队显示",
   "Whether the notifications relating to Mastery Guild Tasks should be queued instead of showing all at once.": "开启后，精通公会任务通知会依次显示，避免同时弹出。",
   "Guild notification click behaviour": "点击公会通知时的操作",
   "Adjust the default behaviour when clicking Mastery Guild task notifications.": "设置点击精通公会任务通知时的默认操作。",
