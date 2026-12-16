@@ -552,16 +552,7 @@ function updateQueueTotal() {
   hint.hidden = !access;
   hint.textContent = access?.description ?? '';
   hint.dataset.access = access?.state ?? '';
-  const start = byId('queueStart');
-  start.disabled = busy || queueStatusStale || (steps.length ? !valid || !steps.every(queueCanRun) : !queueCanRun(draft));
-  const reason = !start.disabled || busy || queueStatusStale || byId('queueNative').hidden ||
-    actionQueue.status.compatibility === 'incompatible' ? '' :
-    profile?.unverified ? '存档格式尚未验证，暂时无法挂机。请检查工具更新。' :
-    !profile?.characterId ? '请先选择角色存档，再开始挂机。' :
-    steps.length ? '请检查队列中第 {step} 步的行动和结束条件。' : '请选择可执行的行动并设置结束条件。';
-  const hintStart = byId('queueStartHint');
-  hintStart.hidden = !reason;
-  hintStart.textContent = start.title = reason ? t(reason, { step: Math.max(1, steps.findIndex(s => !queueCanRun(s)) + 1) }) : '';
+  byId('queueStart').disabled = busy || queueStatusStale || (steps.length ? !valid || !steps.every(queueCanRun) : !queueCanRun(draft));
   byId('queueFallbackControls').hidden = byId('queueNative').hidden || busy || !steps.length || byId('queueRepeat').checked;
   byId('queueTotal').hidden = !valid;
   const key = JSON.stringify([steps, uiLanguage]);
@@ -682,8 +673,7 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
     'bridge-build': '游戏运行文件与行动列队组件不兼容，队列未启动。',
     'bridge-package': '计算器的行动列队组件校验失败。请重新下载计算器。',
     'bridge-override-conflict': '当前汉化或模组加载器使用了独立的游戏入口。行动列队已停止，游戏文件和汉化设置保持原样。',
-    'direct-link-failed': '无法准备游戏文件。请检查游戏文件完整性和临时目录权限，详情见运行日志。',
-    'queue-no-space': '磁盘空间不足，无法创建队列临时文件。请清理游戏盘和系统临时目录所在磁盘。',
+    'direct-link-failed': '无法链接已安装的游戏。请检查游戏目录权限；跨盘符号链接可能需要 Windows 开发人员模式。',
     'action-changed': '游戏中的第 {step} 步已停止或被切换。',
     'game-error': '游戏未能执行第 {step} 步。',
     'loadout-unavailable': '第 {step} 步无法读取游戏工具栏。',
@@ -794,7 +784,7 @@ function showQueueRun() {
     recovery.hidden = !recovery.textContent;
   }
   byId('queueResume').textContent = t(status.state === 'game-already-open' ? '重启游戏并继续队列' : '继续上一轮挂机');
-  byId('queueResume').disabled = status.compatibility === 'incompatible' || !status.resumeId || Boolean(wrongCharacter) || !!profile?.unverified || queueBusy() || queueStatusStale || queueCommandPending;
+  byId('queueResume').disabled = status.compatibility === 'incompatible' || !status.resumeId || Boolean(wrongCharacter) || queueBusy() || queueStatusStale || queueCommandPending;
   byId('queueResume').title = t(wrongCharacter ? '请选择上一轮挂机使用的角色' :
     status.state === 'game-already-open' ? '重启游戏并继续队列' :
     status.resumeId ? '从上次中断的步骤继续' : '暂无可继续的挂机记录');

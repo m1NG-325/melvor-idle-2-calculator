@@ -16,7 +16,7 @@ const { readChineseNames } = require('./game-labels.cjs');
 const englishLocalePath = 'Locale/en_GB.po';
 const chineseLocalePath = 'Locale/zh_CN.po';
 const marker = /^# Calculator-zh-CN (?:r\d+ )?[a-f0-9]{32}\r?\n/m;
-const localizationRevision = 'r19';
+const localizationRevision = 'r18';
 const currentMarker = new RegExp('^# Calculator-zh-CN ' + localizationRevision + ' [a-f0-9]{32}\\r?\\n');
 const cookingDifficultyTemplates = [
   '[color=#E9DFC1]Your [color=#FFD16D]Proficiency[/color]: 0[/color]',
@@ -153,10 +153,7 @@ function officialLocaleEntries(source) {
       const key = poText(entry, 'msgid');
       if (!key) continue;
       const translation = poText(entry, 'msgstr') || poText(entry, 'msgstr\\[0\\]');
-      // Numeric-only formats can change precision between builds. Only accept an
-      // exact format match, never an untranslated English label.
-      if (!/\p{Script=Han}/u.test(translation) &&
-          !(key === translation && key.includes('{') && !/[a-z]/i.test(key.replace(/\{[^{}]+\}/g, '')))) continue;
+      if (!/\p{Script=Han}/u.test(translation)) continue;
       entries.set(JSON.stringify([poText(entry, 'msgctxt'), key]), translation);
     } catch { /* Ignore malformed optional translations. */ }
   }
@@ -174,15 +171,9 @@ function translateLocale(original, dictionary, id, additional = runtimeTexts, of
       existing.add(identity);
       const localized = Object.hasOwn(corrections, key) ? corrections[key] : official.get(identity);
       const translation = localized && variables(key) === variables(localized) ? localized : translatedText(key, dictionary);
-      if (!translation) return entry;
-      // The English catalog can mark a stale msgstr fuzzy after a key changes.
-      // Clear that flag only when replacing it with a validated exact-key translation.
-      const reviewed = entry.replace(/^#,[^\n]*\bfuzzy\b[^\n]*\n/gm, line => {
-        const flags = line.slice(2).split(',').map(flag => flag.trim()).filter(flag => flag && flag !== 'fuzzy');
-        return flags.length ? '#, ' + flags.join(', ') + '\n' : '';
-      });
+      if (!translation || /^#,.*\bfuzzy\b/m.test(entry)) return entry;
       const plural = localized ? translation : translatedText(poText(entry, 'msgid_plural'), dictionary);
-      const result = reviewed.replace(/^(msgstr(?:\[(\d+)\])?) "[^\n]*"(?:(?:\r?\n)"[^\n]*")*/gm,
+      const result = entry.replace(/^(msgstr(?:\[(\d+)\])?) "[^\n]*"(?:(?:\r?\n)"[^\n]*")*/gm,
         (_, field, index) => field + ' ' + JSON.stringify(localizeFormatChoices(index && index !== '0' && plural ? plural : translation)));
       if (result !== entry) count++;
       return result;
@@ -193,7 +184,6 @@ function translateLocale(original, dictionary, id, additional = runtimeTexts, of
   const extra = [];
   for (const [key, plural, context] of additional) {
     const identity = JSON.stringify([context, key]);
-    if (!Object.hasOwn(dictionary, key) && !official.has(identity)) continue;
     const localized = Object.hasOwn(corrections, key) ? corrections[key] : official.get(identity);
     const translation = localized && variables(key) === variables(localized) ? localized : translatedText(key, dictionary);
     if (!translation || existing.has(identity)) continue;

@@ -3,8 +3,7 @@ const { levelFor } = require('./xp-progress.js');
 
 const textDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const BANK_TAB_ICON_VERSION = 32;
-const LAST_VERIFIED_SAVE_VERSION = 34;
-const STRICT_SAVE_CHECKS_FROM = 34;
+const LAST_VERIFIED_SAVE_VERSION = 33;
 const MAX_SAVE_BYTES = 32 * 1024 * 1024;
 
 function unsupportedSaveVersion() {
@@ -77,7 +76,7 @@ function parseHeader(data) {
   const slayerCoins = Number(reader.long());
   reader.byte();
   const unverified = version > LAST_VERIFIED_SAVE_VERSION;
-  if (version >= STRICT_SAVE_CHECKS_FROM && (!name.trim() || name.length > 120 || !/[1-9a-f]/.test(characterId) ||
+  if (unverified && (!name.trim() || name.length > 120 || !/[1-9a-f]/.test(characterId) ||
       totalLevel < 1 || totalLevel > 100000 || !Number.isSafeInteger(gp) || !Number.isSafeInteger(slayerCoins))) {
     throw unsupportedSaveVersion();
   }
@@ -88,10 +87,10 @@ function parseHeader(data) {
 function readBank(reader, version) {
   const stock = Object.create(null);
   const keep = new Set();
-  const strict = version >= STRICT_SAVE_CHECKS_FROM;
+  const unverified = version > LAST_VERIFIED_SAVE_VERSION;
   const readItemId = () => {
     const id = reader.string();
-    if (strict && !/^[\w.-]+:[\w.-]+$/.test(id)) throw unsupportedSaveVersion();
+    if (unverified && !/^[\w.-]+:[\w.-]+$/.test(id)) throw unsupportedSaveVersion();
     return localId(id);
   };
   reader.int();
@@ -104,7 +103,7 @@ function readBank(reader, version) {
       reader.byte(); // Placeholder
       const locked = reader.byte();
       const id = readItemId();
-      if (strict && (quantity < 0 || locked > 1)) throw unsupportedSaveVersion();
+      if (unverified && (quantity < 0 || locked > 1)) throw unsupportedSaveVersion();
       if (locked) keep.add(id);
       if (quantity > 0) stock[id] = (stock[id] ?? 0) + quantity;
     }

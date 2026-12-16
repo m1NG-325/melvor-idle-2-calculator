@@ -3,16 +3,6 @@ const { test } = require('node:test');
 const { translateLocale, officialLocaleEntries, translateBasePackage } = require('../game-localization.cjs');
 const dictionary = require('../vendor/own-game-zh.json');
 
-test('27435141 updates fuzzy English labels and precision only with verified replacements', () => {
-  const original = '#, fuzzy, c-format\nmsgid "Full Cut Rewards"\nmsgstr "On Cut Rewards"\n\n' +
-    '#, fuzzy\nmsgid "{0:P4}"\nmsgstr "{0:P0}"\n\n#, fuzzy\nmsgid "Unknown {0}"\nmsgstr "Old"';
-  const official = officialLocaleEntries('msgid "{0:P4}"\nmsgstr "{0:P4}"\n\nmsgid "Unknown {0}"\nmsgstr "缺少参数"');
-  const text = translateLocale(original, {}, '1'.repeat(32), [], official).bytes.toString();
-  assert.ok(text.includes('#, c-format\nmsgid "Full Cut Rewards"\nmsgstr "砍倒后获得"'));
-  assert.ok(text.includes('msgstr "{0:P4}"'));
-  assert.ok(text.includes('#, fuzzy\nmsgid "Unknown {0}"'));
-});
-
 test('the grain correction supersedes the official mistranslation in both the locale and item display data', () => {
   const po = 'msgid "Grain"\nmsgid_plural "Grain"\nmsgstr[0] "胭脂虫"\nmsgstr[1] "胭脂虫"';
   const official = officialLocaleEntries(po);
