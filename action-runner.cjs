@@ -289,7 +289,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     const { signal } = controller;
     queueTask = run(steps, character, characterId, saveHash, repeat === true, signal, resume, restartGame).catch(error => {
       const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
-        'bridge-override-conflict', 'direct-link-failed'];
+        'bridge-override-conflict', 'direct-link-failed', 'queue-no-space'];
       if (status.state !== 'cancel-unconfirmed') {
         setStatus(signal.aborted ? 'cancelled' : known.includes(error.message) ? error.message : 'failed',
           checkpoint ? { step: checkpoint.index + 1, stepKey: checkpoint.step.key, totalSteps: steps.length,
