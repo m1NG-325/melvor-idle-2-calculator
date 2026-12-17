@@ -183,6 +183,19 @@ async function closeInstalledGame(executable, linkedExecutable, signal) {
 
 function createGameBridge(game, { report = () => {} } = {}) {
   let session;
+  async function handshake(current, signal) {
+    if (current.ready) return current;
+    try {
+      const reply = await send('hello', {}, signal, 40000);
+      if (session !== current || reply !== 'connected') throw new Error('bridge-unavailable');
+      current.ready = true;
+      return current;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      report('queue_handshake_failed', { code: error.code || error.message, exit: current.child.exitCode });
+      throw new Error('bridge-unavailable', { cause: error });
+    }
+  }
   async function restart(signal) {
     await verifyBridgeRuntime(gameAssemblyPath(game), signal);
     await closeInstalledGame(path.join(game, 'Melvor2.exe'), session?.executable, signal);
@@ -195,9 +208,7 @@ function createGameBridge(game, { report = () => {} } = {}) {
 
   async function connect(signal) {
     if (session && session.child.exitCode === null && session.child.signalCode === null) {
-      if (!session.ready) session.ready = await send('hello', {}, signal, 40000) === 'connected';
-      if (!session.ready) throw new Error('bridge-unavailable');
-      return session;
+      return handshake(session, signal);
     }
     const assembly = gameAssemblyPath(game);
     signal.throwIfAborted();
@@ -248,9 +259,7 @@ function createGameBridge(game, { report = () => {} } = {}) {
       void removeTemporaryBridgeDirectory(localRoot, directory);
       void stage.cleanup?.();
     });
-    session.ready = await send('hello', {}, signal, 40000) === 'connected';
-    if (!session.ready) throw new Error('bridge-unavailable');
-    return session;
+    return handshake(session, signal);
   }
 
   async function send(operation, params, signal, timeout = 12000) {
@@ -289,7 +298,7 @@ function createGameBridge(game, { report = () => {} } = {}) {
       await fs.rm(request, { force: true }).catch(() => {});
     }
   }
-  return { connect, send, restart, connected: () => Boolean(session && session.child.exitCode === null && session.child.signalCode === null) };
+  return { connect, send, restart, connected: () => Boolean(session?.ready && session.child.exitCode === null && session.child.signalCode === null) };
 }
 
 module.exports = { directQueueSkills, createGameBridge, prepareLinkedGame, stageForQueue, hasBridgeAssembly, verifyBridgeRuntime };

@@ -58,9 +58,13 @@ internal static class Main
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Register(nint engine, nint outgoing, nint incoming, int length)
     {
+        Godot.NativeInterop.NativeFuncs.Initialize(incoming, length);
+        // Godot 4.8 needs the native string layout before looking up any scripts.
+        // Older supported engines don't expose this initializer.
+        typeof(Godot.NativeInterop.Marshaling).GetMethod("Initialize",
+            BindingFlags.Static | BindingFlags.Public, null, Type.EmptyTypes, null)?.Invoke(null, null);
         var imports = new Godot.NativeInterop.GodotDllImportResolver(engine);
         NativeLibrary.SetDllImportResolver(typeof(GodotObject).Assembly, imports.OnResolveDllImport);
-        Godot.NativeInterop.NativeFuncs.Initialize(incoming, length);
         Godot.Bridge.ManagedCallbacks.Create(outgoing);
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(GamesByMalcs.Melvor2.Game).Assembly);
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(Main).Assembly);
