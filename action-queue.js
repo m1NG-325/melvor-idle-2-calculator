@@ -837,15 +837,14 @@ async function pollQueueRun() {
     if (version !== queueCommandVersion) return;
     queueStatusStale = false;
     actionQueue.status = status;
-    showQueueRun();
   } catch {
-    if (version === queueCommandVersion && !queueStatusStale) {
-      queueStatusStale = true;
-      showQueueRun();
-    }
+    if (version !== queueCommandVersion || queueStatusStale) return;
+    queueStatusStale = true;
   } finally {
     queueStatusPending = false;
   }
+  // A rendering error must not be mistaken for a disconnected desktop service.
+  showQueueRun();
 }
 
 function refreshActionQueue() {
