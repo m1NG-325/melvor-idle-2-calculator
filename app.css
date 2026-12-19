@@ -1009,9 +1009,15 @@ td .xp-progress { min-width: 10rem; }
 .combat-gear-actions { margin-top: .65rem; gap: .45rem; }
 .quest-route-steps small { display: block; margin-block: .2rem; }
 .quest-route-steps li + li { margin-top: .5rem; }
-.shop-payback { align-items: start; margin-block: .5rem; }
-.shop-payback select { max-width: min(100%, 22rem); }
-.shop-payback .muted { margin-block: .4rem; white-space: normal; }
+.shop-payback-panel > summary { padding: .45rem .65rem; border-radius: 8px; color: var(--accent-text); }
+.shop-payback { display: grid; gap: .55rem; padding: .7rem; text-align: left; white-space: normal; }
+.shop-payback label { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; color: var(--muted); }
+.shop-payback :is(select, .choice-control) { min-width: 0; max-width: min(100%, 23rem); }
+.shop-payback-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .4rem; }
+.shop-payback-metrics > span { background: var(--surface); border-radius: 7px; padding: .45rem .65rem; font-size: 12px; }
+.shop-payback-metrics strong { display: block; font-size: 14px; font-variant-numeric: tabular-nums; }
+.shop-payback-metrics span:first-child strong { color: var(--accent-text); }
+.shop-payback .muted { margin: 0; white-space: normal; }
 #queueFallbackControls { margin-top: .65rem; }
 #queueFallbackAction { max-width: min(100%, 26rem); }
 #masterySharedRows > li + li { margin-top: .6rem; }

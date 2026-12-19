@@ -2,9 +2,9 @@ const { GOLD, localId } = require('./game-data.cjs');
 const { makeQuestGuide, normalizeRequirements: requirements } = require('./quest-catalog.cjs');
 
 const SKILLS = {
-  Woodcutting: '伐木', Mining: '采矿', Fishing: '钓鱼', Thieving: '偷窃',
-  Smithing: '锻造', Cooking: '烹饪', Crafting: '制作', Fletching: '制箭',
-  Runecrafting: '符文锻造', Beastcrafting: '野兽工艺', Firemaking: '生火',
+  Woodcutting: '伐木', Mining: '采矿', Fishing: '钓鱼', Thieving: '扒窃',
+  Smithing: '锻造', Cooking: '烹饪', Crafting: '制造', Fletching: '弓匠',
+  Runecrafting: '符文锻造', Beastcrafting: '猎物加工', Firemaking: '生火',
   Herblore: '草药学', Hunting: '狩猎', Farming: '农务', Ranching: '畜牧'
 };
 

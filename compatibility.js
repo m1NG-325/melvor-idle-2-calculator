@@ -26,17 +26,8 @@ function renderCompatibility() {
     unknown: '暂时无法确认运行文件。检查游戏是否安装完整，再点重新检测。',
     unavailable: '当前只可规划队列。执行需要支持的 Windows 游戏安装。'
   }[report?.queue] ?? (webMode ? '网页版可规划队列。实际执行取决于已绑定电脑的运行状态。' : '正在检查行动列队兼容性…');
-  const localization = {
-    installed: '当前已安装最新版工具汉化。',
-    outdated: '检测到旧版汉化，可用一键汉化更新。',
-    available: '可用一键汉化安装。',
-    unsupported: '当前游戏文件暂不支持一键汉化。',
-    'restart-required': '游戏已更新，重启工具后再检查一键汉化。',
-    busy: '正在处理游戏文件，请稍候。',
-    unavailable: '当前环境无法安装游戏汉化。'
-  }[report?.localization] ?? (webMode ? '游戏汉化由本机 Windows 工具安装。' : '正在检查汉化状态…');
   byId('compatibilityRows').replaceChildren(...[
-    ['存档读取', save], ['收益计算', calculations], ['行动列队', queue], ['游戏汉化', localization]
+    ['存档读取', save], ['收益计算', calculations], ['行动列队', queue]
   ].map(([title, description]) => {
     const row = create('div');
     row.append(create('dt', t(title)), create('dd', t(description), 'muted'));

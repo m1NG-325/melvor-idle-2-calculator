@@ -50,10 +50,13 @@ function createDesktopStartup(root, game, run = execute) {
 
 async function acquireDesktopRun(root) {
   const file = path.join(root, 'calculator-running.json');
-  const report = url => fs.writeFileSync(file, JSON.stringify({ pid: process.pid, url }));
+  // A copied lock can point at a live process still serving the previous directory.
+  const realRoot = fs.realpathSync(root);
+  const rootId = createHash('sha256').update(process.platform === 'win32' ? realRoot.toLowerCase() : realRoot).digest('hex');
+  const report = url => fs.writeFileSync(file, JSON.stringify({ pid: process.pid, url, rootId }));
   for (let attempts = 0; attempts < 32; attempts++) {
     try {
-      fs.writeFileSync(file, JSON.stringify({ pid: process.pid }), { flag: 'wx' });
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, rootId }), { flag: 'wx' });
       const release = () => {
         try {
           if (JSON.parse(fs.readFileSync(file, 'utf8')).pid === process.pid) fs.unlinkSync(file);
@@ -67,14 +70,28 @@ async function acquireDesktopRun(root) {
     let raw, existing;
     try { raw = fs.readFileSync(file, 'utf8'); existing = JSON.parse(raw); } catch { /* Startup may be writing the record. */ }
     if (Number.isSafeInteger(existing?.pid) && existing.pid > 0 && existing.pid <= 0x7fffffff) {
+      let alive = false;
       try {
         process.kill(existing.pid, 0);
-        if (/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/$/.test(existing.url ?? '')) return { existing: existing.url };
+        alive = true;
       } catch (error) {
         if (error.code === 'ESRCH') {
           try { if (fs.readFileSync(file, 'utf8') === raw) fs.unlinkSync(file); } catch { /* Another launch retried first. */ }
           continue;
         }
+      }
+      if (alive && /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/$/.test(existing.url ?? '')) {
+        let moved = existing.rootId && existing.rootId !== rootId;
+        if (!existing.rootId) {
+          // Legacy records have no directory identifier. Check only the local landing page.
+          try {
+            const page = await fetch(existing.url, { redirect: 'error', signal: AbortSignal.timeout(2500) });
+            moved = page.status === 422 || page.status === 503;
+            await page.body?.cancel();
+          } catch { /* A transient timeout must not start a second queue. */ }
+        }
+        if (moved) throw Error('检测到旧目录的计算器仍在运行。请先退出旧计算器及其后台助手，再从新目录启动。 / Close the calculator and its helper in the old folder, then start from the new folder.');
+        return { existing: existing.url };
       }
     } else if (raw !== undefined) {
       // A crash during the initial write can leave an empty or truncated record.

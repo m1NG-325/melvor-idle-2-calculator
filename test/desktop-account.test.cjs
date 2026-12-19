@@ -139,3 +139,28 @@ test('desktop username authentication keeps credentials and the upstream session
   assert.equal(accountChanges, beforeLogout + 1);
   assert.deepEqual(await (await request('session')).json(), { user: null });
 });
+
+test('desktop detects copied live records and unavailable legacy calculator pages', async t => {
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const { acquireDesktopRun } = require('../desktop-startup.cjs');
+  const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'calculator-move-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const other = path.join(root, 'new');
+  await fs.mkdir(other);
+  let status = 200;
+  const server = createServer((req, res) => res.writeHead(status).end());
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const url = 'http://127.0.0.1:' + server.address().port + '/abcd/';
+  const owner = await acquireDesktopRun(root);
+  owner.report(url);
+  const file = path.join(other, 'calculator-running.json');
+  await fs.copyFile(path.join(root, 'calculator-running.json'), file);
+  await assert.rejects(acquireDesktopRun(other), /old folder/);
+  owner.release();
+  await fs.writeFile(file, JSON.stringify({ pid: process.pid, url }));
+  assert.deepEqual(await acquireDesktopRun(other), { existing: url });
+  for (status of [422, 503]) await assert.rejects(acquireDesktopRun(other), /old folder/);
+});

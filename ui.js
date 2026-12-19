@@ -229,7 +229,7 @@ function calculate(keepCount = false) {
   byId('status').textContent = [
     source, t('仓库 {count} 种物品', { count: fullNumber(Object.keys(profile.stock).length) }),
     t('{count} 项正收益方案', { count: fullNumber(results.length) }),
-    ...(includeRisky ? [t('有风险的偷窃收益未扣除死亡中断。')] : []),
+    ...(includeRisky ? [t('有风险的扒窃收益未扣除死亡中断。')] : []),
     ...(hours > gpOfflineHours ? [t('离线最多结算 {time}', { time: formatDuration(gpOfflineHours) })] : [])
   ].join(' · ');
   byId('status').classList.remove('error');
@@ -852,7 +852,7 @@ function setAction(include) {
   (include ? profile.confirmed : profile.excluded).push(action.id);
   characterEdits().confirmed = profile.confirmed;
   characterEdits().excluded = profile.excluded;
-  byId('editStatus').textContent = t(include ? '{name}已确认解锁，仍按等级、库存和偷窃安全条件计算。' : '{name}已排除。', {
+  byId('editStatus').textContent = t(include ? '{name}已确认解锁，仍按等级、库存和扒窃安全条件计算。' : '{name}已排除。', {
     name: gameName(action)
   });
   calculate();

@@ -177,17 +177,6 @@
         <dl id="compatibilityRows" class="compatibility-rows"></dl>
         <button id="compatibilityRefresh" type="button">重新检测</button>
       </dialog>
-      <button id="gameLocalization" type="button" hidden>一键汉化</button>
-      <dialog class="supply-picker" id="gameLocalizationDialog" aria-labelledby="gameLocalizationTitle">
-        <div class="theme-heading">
-          <h2 id="gameLocalizationTitle">一键汉化</h2>
-          <button id="gameLocalizationClose" type="button">关闭</button>
-        </div>
-        <p class="muted">退出游戏后安装。重新打开游戏即可使用汉化，游戏语言保持 English。</p>
-        <p class="muted">如需恢复原版，请在 Steam 中验证游戏文件完整性。</p>
-        <button id="gameLocalizationInstall" type="button">安装自制汉化</button>
-        <p id="gameLocalizationStatus" class="muted" role="status"></p>
-      </dialog>
       <button id="feedbackOpen" type="button">反馈问题</button>
       <dialog class="supply-picker feedback-dialog" id="feedbackDialog" aria-labelledby="feedbackTitle">
         <div class="theme-heading">
@@ -257,7 +246,7 @@
       <label class="check"><input id="sell" type="checkbox" checked>回归后卖产物</label>
       <label class="check"><input id="idleStock" type="checkbox" checked>使用仓库库存</label>
       <label class="check"><input id="sellFishingSpecial" type="checkbox" checked>出售钓鱼特殊物品</label>
-      <label class="check"><input id="includeRiskyThieving" type="checkbox">计入有受伤风险的偷窃</label>
+      <label class="check"><input id="includeRiskyThieving" type="checkbox">计入有受伤风险的扒窃</label>
     </div>
     <p class="status muted" id="status" role="status"></p>
   </form>
@@ -295,7 +284,7 @@
   </section>
   <details id="levelSettings" class="panel">
     <summary>等级与加成</summary>
-    <p class="muted">等级 0 表示技能不可用。可手填相对基础值的间隔变化和平均产量变化。偷窃只有成功率为 100% 或失败无伤害时才参与排名。</p>
+    <p class="muted">等级 0 表示技能不可用。可手填相对基础值的间隔变化和平均产量变化。扒窃只有成功率为 100% 或失败无伤害时才参与排名。</p>
     <div class="scroll"><table>
       <thead><tr><th>技能</th><th>等级</th><th>间隔变化 %</th><th>产量变化 %</th><th>额外加成</th></tr></thead>
       <tbody id="levels"></tbody>
@@ -612,10 +601,11 @@
         <label>搜索资源或升级<input id="shopSearch" type="search" placeholder="例如铁锭、仓库、斧头"></label>
         <label>排列方式<select id="shopLayout"><option value="resource">按资源</option><option value="purchase">按购买项目</option></select></label>
         <label class="check"><input id="shopShortages" type="checkbox">只看有缺口</label>
-        <label class="check"><input id="shopQueueableOnly" type="checkbox" disabled>只看可加入行动列队</label>
+        <label class="check"><input id="shopQueueableOnly" type="checkbox" disabled>只看可获得</label>
         <button id="shopSelectVisibleRows" type="button" disabled>全选当前结果</button>
         <button id="shopToQueue" type="button" disabled>将所选材料加入行动列队</button>
       </div>
+      <p id="shopObtainableHint" class="muted" hidden>包含库存已足或已有解锁来源的材料，部分来源需要手动获取</p>
       <p id="shopQueueStatus" class="muted" role="status"></p>
       <p id="shopEmpty" class="empty muted" hidden></p>
       <div class="scroll" id="shopTable" hidden>
@@ -1104,7 +1094,6 @@
 <script src="preferences.js"></script>
 <script src="choices.js"></script>
 <script src="desktop-account.js"></script>
-<script src="game-localization.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>

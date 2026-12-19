@@ -204,8 +204,8 @@ function renderShop() {
   const purchaseFilter = purchases.disabled ? 'pending' : purchases.value;
   const showPurchased = purchaseFilter !== 'pending';
   const showPending = purchaseFilter !== 'purchased';
-  const queueableOnly = byId('shopQueueableOnly');
-  queueableOnly.disabled = !character.characterId || !showPending || scope === 'reference' || !actionQueue.targets.size;
+  const obtainableOnly = byId('shopQueueableOnly');
+  obtainableOnly.disabled = !character.characterId || !showPending || scope === 'reference';
   const list = calculateShoppingList(shop, items, selected, character, scope, purchaseFilter, uiLocale(), localizedName);
   const search = byId('shopSearch').value.trim().toLocaleLowerCase();
   const shortages = byId('shopShortages');
@@ -229,8 +229,10 @@ function renderShop() {
         shopCurrencyName(cost.id) : gameName(items[cost.id])])]);
   });
   const matching = byPurchase ? purchasesShown : matches;
-  const rows = queueableOnly.checked && !queueableOnly.disabled ?
-    matching.filter(row => shopRowCanQueue(row, byPurchase, character)) : matching;
+  const filterObtainable = obtainableOnly.checked && !obtainableOnly.disabled;
+  byId('shopObtainableHint').hidden = !filterObtainable;
+  const rows = filterObtainable ?
+    matching.filter(row => shopRowObtainable(row, byPurchase, character)) : matching;
   shopView.queueChoices = { byPurchase, rows };
 
   byId('shopStatus').textContent = [
@@ -263,7 +265,7 @@ function renderShop() {
     scope === 'visible' && !character.date ? '载入角色存档后可判断当前显示的升级。也可以切换到「全部已知」。' :
     list.upgradeCount === 0 ? (showPending ? '所选类别没有匹配的升级。' : '所选类别没有已购升级。') :
       !list.resources.length ? '所选升级无需支付资源。' :
-        queueableOnly.checked && !queueableOnly.disabled ? '当前结果中没有可加入行动列队的缺料。' :
+        obtainableOnly.checked && !obtainableOnly.disabled ? '当前结果中没有已备齐或有已解锁来源的材料。' :
         search ? '没有匹配的资源或升级。' : '所选升级的资源已经够用。');
 
   const container = byId('shopResources');
@@ -302,28 +304,35 @@ function shopSelectable(row, byPurchase) {
   return byPurchase ? row.remaining > 0 && row.upgrade.costs.length > 0 : row.total > 0;
 }
 
-function shopRowCanQueue(row, byPurchase, character) {
+function shopRowObtainable(row, byPurchase, character) {
   if (!shopSelectable(row, byPurchase)) return false;
-  const itemCosts = byPurchase ? row.upgrade.costs.map(cost => ({ ...cost, total: cost.quantity * row.remaining })) : [row];
-  const shopping = new Map();
-  for (const { id, type, total } of itemCosts) {
-    if (type === 'item') shopping.set(id, (shopping.get(id) ?? 0) + total);
+  const costs = byPurchase ? row.upgrade.costs.map(cost => ({ ...cost, total: cost.quantity * row.remaining })) : [row];
+  function hasSource(id, parents = new Set()) {
+    if (parents.has(id)) return false;
+    const path = new Set(parents).add(id);
+    return (catalog.questGuide.sources[id] ?? []).some(source => {
+      if (source.actionId && character.excluded?.includes(source.actionId)) return false;
+      if (source.level && !(character.levels?.[source.skill] >= source.level)) return false;
+      if (source.questOnly && !source.stages?.some(({ quest, step }) =>
+        character.questProgress?.[quest]?.status === 1 && character.questProgress[quest].steps?.[step]?.status === 1)) return false;
+      if (source.kind === 'reward' && character.questProgress?.[source.target.split(':')[1]]?.status === 3) return false;
+      const confirmed = source.actionId && character.confirmed?.includes(source.actionId);
+      if (!requirementClauses(source.requirementGroups ?? []).every(group => group.some(req =>
+        questSourceRequirementMet(req, character) === true ||
+        (confirmed && !['Level', 'QuestComplete', 'QuestStepActive', 'QuestTaskGoalActive'].includes(req.type))))) return false;
+      if (source.container) return character.stock?.[source.container] > 0 || hasSource(source.container, path);
+      if (source.kind === 'modifierDrop') {
+        const action = catalog.actions.find(a => a.id === source.actionId);
+        return action?.bar === id && actionModifiers(action, character, catalog)('BarItemChance') > 0;
+      }
+      return true;
+    });
   }
-  if (![...shopping].some(([id, count]) => count > (character.stock?.[id] ?? 0))) return false;
-  const skills = catalog.queueSkills;
-  if (shopView.queueEligibilityProfile !== character) {
-    shopView.queueEligibilityProfile = character;
-    shopView.queueEligibility = new Map();
-  }
-  const key = JSON.stringify([...shopping].sort(([a], [b]) => a.localeCompare(b)));
-  if (!shopView.queueEligibility.has(key)) {
-    const plan = planProduction(catalog, character, productionView.index, null, 0, true, productionCycle,
-      { shopping, allowPurchases: false });
-    const steps = productionQueueSteps(plan);
-    shopView.queueEligibility.set(key, !plan.missing.length && steps.length > 0 && steps.length <= maxQueueSteps &&
-      steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill)));
-  }
-  return shopView.queueEligibility.get(key);
+  return costs.every(({ type, id, total }) => {
+    if (type === 'currency') return (character.currencies?.[id] ?? 0) >= total ||
+      id === 'GoldPieces' || (id === 'SlayerCoins' && character.levels?.Slayer > 0);
+    return (character.stock?.[id] ?? 0) >= total || hasSource(id);
+  });
 }
 
 function selectedShoppingCosts() {
@@ -457,7 +466,7 @@ function refreshUpgradeActions() {
   byId('upgradeBaseline').hidden = true;
   if (!panel.open || byId('shopPage').hidden) return;
   const select = byId('upgradeAction');
-  const previous = select.value || shopView.paybackAction;
+  const previous = select.value;
   const actions = upgradeActions(shopView.character);
   select.replaceChildren(...actions.map(action => new Option([skillName(action.skill, catalog.xpSkills), gameName(action)].join(' · '), action.id)));
   if (actions.some(row => row.id === previous)) select.value = previous;
@@ -543,43 +552,76 @@ function renderUpgradeRows(results) {
   byId('upgradeResults').replaceChildren(...(rows.length ? [comparisonTable(['升级', '折算成本', '每小时净收益增量', '每小时经验增量', '回本时间', '队列节省时间'], rows)] : []));
 }
 
+function shopPaybackOptions(upgrade, character) {
+  const modifiers = catalog.shopModifiers[upgrade.id];
+  const purchases = { ...character.purchases, [upgrade.id]: (character.purchases?.[upgrade.id] ?? 0) + 1 };
+  const upgraded = { ...character, purchases };
+  const settings = { hours: 1, seconds: 3600, sell: true, sellSpecial: true,
+    keptDrops: new Set(character.keep ?? []), includeRisky: true };
+  const cost = upgradeCost(upgrade);
+  const results = [];
+  let matched = 0;
+  for (const action of upgradeActions(character)) {
+    if (!modifiers.some(modifier => modifierAppliesToAction(modifier, action))) continue;
+    matched++;
+    const before = evaluate(action, character, catalog, settings);
+    const after = evaluate(action, upgraded, catalog, settings);
+    const profit = after?.activeNetPerHour - before?.activeNetPerHour;
+    const xp = after?.activeXpPerHour - before?.activeXpPerHour;
+    if (!Number.isFinite(profit)) continue;
+    const payback = profit >= .01 && cost != null ? cost / profit : Infinity;
+    results.push({ action, before: before.activeNetPerHour, after: after.activeNetPerHour, profit, xp, payback });
+  }
+  results.sort((a, b) => b.profit - a.profit || b.xp - a.xp || a.action.id.localeCompare(b.action.id));
+  return { results, matched, cost };
+}
+
 function shopPaybackControl(upgrade) {
   const character = shopView.character;
-  const control = create('div', undefined, 'inputs shop-payback');
-  const label = create('label', t('按行动估算回本'));
+  const control = create('div', undefined, 'shop-payback');
+  if (shopView.paybackProfile !== character) {
+    shopView.paybackProfile = character;
+    shopView.paybackCache = new Map();
+  }
+  if (!shopView.paybackCache.has(upgrade.id)) shopView.paybackCache.set(upgrade.id, shopPaybackOptions(upgrade, character));
+  const { results, matched, cost } = shopView.paybackCache.get(upgrade.id);
+  if (!results.length) {
+    control.append(create('span', t(matched ? '此行动缺少可比较的收益，请检查库存。' : '当前没有已解锁的相关行动。'), 'muted'));
+    return control;
+  }
+  const choices = shopView.paybackChoices ??= new Map();
+  const label = create('label', t('相关行动'));
   const select = create('select');
-  const actionLabel = action => [skillName(action.skill, catalog.xpSkills), gameName(action)].join(' · ');
-  const actions = upgradeActions(character);
-  select.replaceChildren(new Option(t('请选择用于估算的行动'), ''),
-    ...actions.map(action => new Option(actionLabel(action), action.id)));
-  if (shopView.paybackAction && actions.some(action => action.id === shopView.paybackAction)) select.value = shopView.paybackAction;
-  const notice = create('p', '', 'muted');
-  notice.setAttribute('role', 'status');
-  const update = () => {
-    const action = actions.find(row => row.id === select.value);
-    shopView.paybackAction = select.value;
-    if (!action) { notice.textContent = ''; return; }
-    const settings = { hours: 1, seconds: 3600, sell: true, sellSpecial: true, keptDrops: new Set(character.keep ?? []), includeRisky: true };
-    const before = evaluate(action, character, catalog, settings);
-    const purchases = { ...character.purchases, [upgrade.id]: (character.purchases?.[upgrade.id] ?? 0) + 1 };
-    const after = evaluate(action, { ...character, purchases }, catalog, settings);
-    if (!Number.isFinite(before?.activeNetPerHour) || !Number.isFinite(after?.activeNetPerHour)) {
-      notice.textContent = t('此行动缺少可比较的收益，请检查库存。');
-      return;
-    }
-    const extra = after.activeNetPerHour - before.activeNetPerHour;
-    if (!(extra >= 0.01)) {
-      notice.textContent = t('按此行动估算，购买一次没有增加每小时净收益。');
-      return;
-    }
-    const cost = upgradeCost(upgrade) ?? false;
-    notice.textContent = t('购买一次预计每小时多赚 {value}', { value: formatGp(extra) }) + ' · ' +
-      (cost !== false ? t('按金币和材料售价折算，约 {time} 回本', { time: formatXpDuration(cost / extra) }) :
-        t('含无法折算金币的成本，暂不估算回本时间。'));
+  const name = action => [skillName(action.skill, catalog.xpSkills), gameName(action)].join(' · ');
+  select.replaceChildren(...results.map(({ action, payback }, i) => new Option(name(action) +
+    (i === 0 && Number.isFinite(payback) ? ' · ' + t('最快回本') : ''), action.id)));
+  if (results.some(row => row.action.id === choices.get(upgrade.id))) select.value = choices.get(upgrade.id);
+  const metrics = create('div', undefined, 'shop-payback-metrics');
+  metrics.setAttribute('role', 'status');
+  const note = create('small', '', 'muted');
+  const metric = (title, value) => {
+    const card = create('span', t(title));
+    card.append(create('strong', value));
+    return card;
   };
-  select.addEventListener('change', update);
+  const change = value => (value > 0 ? '+' : '') + decimals.format(value);
+  const update = () => {
+    const { before, after, profit, xp, payback } = results[select.selectedIndex];
+    const duration = Number.isFinite(payback) ? formatXpDuration(payback) :
+      t(profit < .01 ? '无金币增益' : '无法折算');
+    metrics.replaceChildren(metric('回本时间', duration),
+      metric('每小时净收益增量', change(profit)),
+      metric('折算成本', cost == null ? '—' : formatGp(cost)),
+      metric('每小时经验增量', Number.isFinite(xp) ? change(xp) : '—'));
+    note.textContent = t('每小时净收益') + ' ' + formatGp(before) + ' → ' + formatGp(after) + ' · ' +
+      t(cost == null ? '含无法折算金币的成本，暂不估算回本时间。' : '按购买一次估算，材料按售价折算');
+  };
+  select.addEventListener('change', () => {
+    choices.set(upgrade.id, select.value);
+    update();
+  });
   label.append(select);
-  control.append(label, notice);
+  control.append(label, metrics, note);
   update();
   return control;
 }
@@ -624,7 +666,7 @@ function renderShopPurchase({ upgrade, remaining, purchased, visibility }, expan
   uses.append(table);
   if (showPending && remaining && shopView.character.characterId && catalog.shopModifiers?.[upgrade.id]?.length) {
     const addPayback = () => {
-      if (detail.open && !uses.querySelector('select')) uses.append(shopPaybackControl(upgrade));
+      if (detail.open && !uses.querySelector('.shop-payback')) uses.append(shopPaybackControl(upgrade));
     };
     detail.addEventListener('toggle', addPayback);
     addPayback();
@@ -637,7 +679,7 @@ function describeShopGate(requirement, shop) {
   const target = gameName(requirement) ?? t('未知名称');
   switch (requirement.type) {
     case 'Level':
-      return t('{skill} {level} 级', { skill: skillName(requirement.skill, shop.skillNames), level: requirement.level });
+      return t('{skill} {level} 级', { skill: skillName(requirement.skill, { ...shop.skillNames, ...catalog.xpSkills }), level: requirement.level });
     case 'ShopPurchase':
       return t(requirement.amount > 1 ? '先购买「{name}」 {count} 次' : '先购买「{name}」', { name: target, count: requirement.amount });
     case 'DungeonStatistic':
@@ -716,11 +758,16 @@ function renderShopResource(resource, expanded, showPurchased, showPending) {
     }
     if (requirements.length) name.append(create('small', requirements.join(' · ')));
     if (showPending && remaining && shopView.character.characterId && catalog.shopModifiers?.[upgrade.id]?.length) {
-      const payback = create('details');
-      payback.append(create('summary', t('按行动估算回本')));
-      payback.addEventListener('toggle', () => {
-        if (payback.open && !payback.querySelector('select')) payback.append(shopPaybackControl(upgrade));
-      });
+      const payback = create('details', undefined, 'shop-payback-panel');
+      payback.dataset.resource = 'payback:' + detail.dataset.resource + ':' + upgrade.id;
+      payback.open = expanded.has(payback.dataset.resource);
+      payback.append(create('summary', t('升级回本估算')));
+      const populate = () => {
+        if (detail.open && payback.open && payback.childElementCount === 1) payback.append(shopPaybackControl(upgrade));
+      };
+      payback.addEventListener('toggle', populate);
+      detail.addEventListener('toggle', populate);
+      populate();
       name.append(payback);
     }
     const category = categoryNames.get(upgrade.group);

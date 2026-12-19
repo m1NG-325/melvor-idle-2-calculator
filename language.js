@@ -63,6 +63,7 @@ const english = {
   "魔法": "Magic",
   "第 {start}–{end} 项，共 {count} 项": "{start}–{end} of {count}",
   "当前每小时净收益": "Current net GP/h",
+  "每小时净收益": "Net GP/h",
   "当前每小时经验": "Current XP/h",
   "当前队列每轮耗时": "Current queue per round",
   "有步骤耗时未定": "Some step times are unknown",
@@ -279,7 +280,6 @@ const english = {
   '当前已安装构建 {installed} · 工具正在使用构建 {loaded} 的数据': 'Installed build {installed} · Using data from build {loaded}',
   '存档读取': 'Save Reading',
   '收益计算': 'Calculations',
-  '游戏汉化': 'Game Translation',
   '当前角色存档已读取。': 'The current character save was loaded.',
   '游戏运行文件和当前存档均已通过队列校验。': 'Game files and the current save passed the queue compatibility checks.',
   '存档格式尚未验证，暂时无法挂机。请检查工具更新。': 'This save format is unverified. Check for updates before starting a queue.',
@@ -302,13 +302,6 @@ const english = {
   '暂时无法确认运行文件。检查游戏是否安装完整，再点重新检测。': 'The runtime could not be verified. Check the game installation and try again.',
   '当前只可规划队列。执行需要支持的 Windows 游戏安装。': 'Queue planning is available. Running a queue requires a supported Windows installation.',
   '网页版可规划队列。实际执行取决于已绑定电脑的运行状态。': 'The web calculator can plan queues. Running them depends on the linked computer.',
-  '当前已安装最新版工具汉化。': 'The latest Simplified Chinese patch is installed.',
-  '检测到旧版汉化，可用一键汉化更新。': 'An older Chinese patch is installed. Use the translation installer to update it.',
-  '可用一键汉化安装。': 'The translation installer is available.',
-  '游戏已更新，重启工具后再检查一键汉化。': 'The game updated. Restart the calculator before checking the translation installer.',
-  '当前环境无法安装游戏汉化。': 'The game translation installer is unavailable here.',
-  '游戏汉化由本机 Windows 工具安装。': 'Install game translations using the Windows calculator.',
-  '正在检查汉化状态…': 'Checking translation status…',
   '兼容状态读取失败，请重试。': 'Could not read compatibility status. Try again.',
   '仓库配置分享': 'Share Bank Layouts',
   '在游戏里打开「仓库 → 仓库设置 → 仓库配置」，生成并复制配置码。也可以粘贴别人分享的原生代码。':
@@ -517,11 +510,18 @@ const english = {
   '正在读取鸣谢名单…': 'Loading feedback credits…',
   '暂时无法读取鸣谢名单': 'Feedback credits are temporarily unavailable',
   '已解锁且等级达标': 'Unlocked at Your Level',
-  '只看可加入行动列队': 'Only Show Queueable Materials',
+  '只看可获得': 'Obtainable only',
+  '包含库存已足或已有解锁来源的材料，部分来源需要手动获取': 'Includes materials already stocked or with an unlocked source. Some require manual collection.',
+  '升级回本估算': 'Upgrade payback',
+  '相关行动': 'Related actions',
+  '无金币增益': 'No GP gain',
+  '无法折算': 'Unknown cost',
+  '当前没有已解锁的相关行动。': 'No related actions are unlocked.',
+  '按购买一次估算，材料按售价折算': 'One purchase, materials valued at sale price',
   '全选当前结果': 'Select All Results',
   '取消全选当前结果': 'Deselect All Results',
   '仅统计已显示且已满足购买条件的待购升级。': 'Include visible pending upgrades whose purchase requirements are met.',
-  '当前结果中没有可加入行动列队的缺料。': 'None of these results have missing materials that can be queued.',
+  '当前结果中没有已备齐或有已解锁来源的材料。': 'No matching materials are stocked or have an unlocked source.',
   '需要精通等级：{name}': 'Requires mastery rank {name}',
   '桌面版': 'Desktop',
   '网页版': 'Web',
@@ -568,18 +568,6 @@ const english = {
   '{target} · 预计净收益 {gold}': '{target} · Estimated net {gold}',
   '暂时无法比较战斗目标。': 'Could not compare combat targets.',
   '命中率': 'Hit chance',
-  '一键汉化': 'Chinese game patch',
-  '退出游戏后安装。重新打开游戏即可使用汉化，游戏语言保持 English。': 'Close the game before installing. Reopen it with the game language set to English to use the translation.',
-  '如需恢复原版，请在 Steam 中验证游戏文件完整性。': 'To restore the original game, verify the game files in Steam.',
-  '安装自制汉化': 'Install custom Chinese translation',
-  '更新自制汉化': 'Update custom Chinese translation',
-  '检测到旧版自制汉化，可以直接更新。': 'An older translation is installed and can be updated.',
-  '自制汉化已安装。': 'Custom Chinese translation installed.',
-  '正在处理游戏文件，请稍候。': 'Working on the game file…',
-  '请先退出游戏，再试一次。': 'Close the game and try again.',
-  '当前游戏文件暂不支持一键汉化。': 'This game file does not currently support the Chinese patch.',
-  '游戏所在磁盘空间不足。': 'There is not enough space on the game drive.',
-  '操作失败，可下载运行日志查看原因。': 'The operation failed. Download the log for details.',
   '物品检索': 'Item Lookup', '搜索物品': 'Search Items', '物品列表': 'Items', '物品详情': 'Item Details',
   '排序方式': 'Sort by', '售价从高到低': 'Sell Price: High to Low',
   '售价从低到高': 'Sell Price: Low to High', '名称顺序': 'Name',
@@ -836,7 +824,6 @@ const english = {
   '预计数量': 'Estimated Quantity',
   '行动列队': 'Action Queue',
   '加入行动列队': 'Add to Action Queue',
-  '已汉化（最新版）': 'Chinese patch up to date',
   '行动分类': 'Action category',
   '选择 {name}': 'Select {name}',
   '材料': 'Materials',
@@ -1006,8 +993,8 @@ const english = {
   '副本按完整通关结算。耗时和补给按各波敌人的基础战斗估算。': 'Dungeon rewards require full clears. Time and supplies are estimated from basic combat across encounter waves.',
   '暂无可用的副本战斗速度。请检查存档配装、弹药和符文。': 'Dungeon rate unavailable. Check your saved loadout, ammunition and runes.',
   '单次预计 {time}': 'Estimated {time} per clear',
-  '计入有受伤风险的偷窃': 'Include risky Thieving',
-  '有风险的偷窃收益未扣除死亡中断。': 'Risky Thieving estimates exclude interruptions from death.',
+  '计入有受伤风险的扒窃': 'Include risky Thieving',
+  '有风险的扒窃收益未扣除死亡中断。': 'Risky Thieving estimates exclude interruptions from death.',
   '特殊攻击和区域效果未完全计入，实际击杀与补给可能不同。': 'Some special attacks and area effects are outside this estimate. Actual kills and supply use may differ.',
   '敌人单次攻击可能造成满血秒杀，收益未计入死亡中断。': 'An enemy attack may kill from full health. The estimate excludes interruptions from death.',
   '录制': 'Record',
@@ -1154,7 +1141,7 @@ const english = {
   '燃烧 {item} × {quantity}': 'Burn {item} × {quantity}',
   '种植 {item} × {quantity}': 'Plant {item} × {quantity}',
   '捕获 {item} × {quantity}': 'Trap {item} × {quantity}',
-  '偷窃 {item} × {quantity}': 'Pickpocket {item} × {quantity}',
+  '扒窃 {item} × {quantity}': 'Pickpocket {item} × {quantity}',
   '击败 {item} × {quantity}': 'Defeat {item} × {quantity}',
   '完成 {item} × {quantity}': 'Complete {item} × {quantity}',
   '观测 {item} × {quantity}': 'Observe {item} × {quantity}',
@@ -1504,7 +1491,7 @@ const english = {
   '间隔变化 %': 'Interval Change %', '产量变化 %': 'Yield Change %', '额外加成': 'Extra Bonus',
   '间隔变化百分比': 'Interval change percentage', '产量变化百分比': 'Yield change percentage',
   '额外隐匿': 'Extra Stealth', '额外熟练度': 'Extra Proficiency', '额外鱼获概率百分点': 'Extra Fish Chance (pp)',
-  '等级 0 表示技能不可用。可手填相对基础值的间隔变化和平均产量变化。偷窃只有成功率为 100% 或失败无伤害时才参与排名。':
+  '等级 0 表示技能不可用。可手填相对基础值的间隔变化和平均产量变化。扒窃只有成功率为 100% 或失败无伤害时才参与排名。':
     'Level 0 marks a skill unavailable. Enter changes to the base interval and average yield. The GP ranking includes Thieving only at 100% success or when failure deals no damage.',
   '库存与解锁条件': 'Inventory and Unlocks',
   '可以调整参与计算的库存。产出会按游戏内卖价折算。净收益扣除材料卖价，已锁定的仓库物品保留。':
@@ -1566,7 +1553,7 @@ const english = {
   '请选择一个已有动作。': 'Select an action from the list.',
   '{item}可用数量设为 {value}。': '{item} quantity set to {value}.',
   '{item}可用数量设为 {value}，仓库锁定设置仍生效。': '{item} quantity set to {value}. The bank lock still applies.',
-  '{name}已确认解锁，仍按等级、库存和偷窃安全条件计算。':
+  '{name}已确认解锁，仍按等级、库存和扒窃安全条件计算。':
     '{name} marked as unlocked. Levels, inventory and Thieving safety rules still apply.',
   '{name}已排除。': '{name} excluded.',
   'Steam 构建 {build} · {count} 项动作': 'Steam build {build} · {count} actions',
@@ -1665,6 +1652,9 @@ function traditionalText(text) {
 }
 
 function t(source, args = {}) {
+  if (uiLanguage === 'zh-Hant' && source.includes('扒窃') && typeof catalog !== 'undefined') {
+    source = source.replaceAll('扒窃', catalog?.skillLabels?.Thieving?.['zh-Hant'] ?? '偷竊');
+  }
   const message = uiLanguage === 'en' ? english[source] ?? source :
     uiLanguage === 'zh-Hant' ? traditionalText(source) : source;
   const localized = uiLanguage === 'en' ? message :
@@ -1714,7 +1704,7 @@ function gameName(record) {
 
 function skillName(id, names) {
   if (uiLanguage === 'en') return id;
-  return localizedName(undefined, names[id] ?? id);
+  return localizedName(typeof catalog === 'undefined' ? undefined : catalog?.skillLabels?.[id], names[id] ?? id);
 }
 
 function hasGameLabel(record, text) {
