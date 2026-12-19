@@ -20,7 +20,7 @@ const itemLookupHash = id => '#item-lookup/' + encodeURIComponent(id);
 function itemDetailLabel(id, language = uiLanguage) {
   const names = catalog.itemDetailLabels?.[id]?.names;
   const value = names?.[language] ?? (language === 'zh-Hant' ? names?.zh : undefined);
-  return language === 'zh-Hant' ? traditionalText(value) : value;
+  return language === 'zh-Hant' && !names?.['zh-Hant'] ? traditionalText(value) : value;
 }
 
 function itemEffectValue(value, unit, signed, language = uiLanguage) {

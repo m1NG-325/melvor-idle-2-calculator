@@ -8,7 +8,6 @@ const { promisify } = require('node:util');
 const { gzipSync, gunzipSync } = require('node:zlib');
 const { findSteamGame, getBuild, readPackage } = require('./game-data.cjs');
 const { gameAssemblyPath } = require('./game-runtime.cjs');
-const { createGameLocalization } = require('./game-localization.cjs');
 const { makeCatalog } = require('./catalog.cjs');
 const { makeShopCatalog } = require('./shop-catalog.cjs');
 const { addGameLabels } = require('./game-labels.cjs');
@@ -109,8 +108,6 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   const source = path.resolve(args.find(arg => !arg.startsWith('--')) ?? findSteamGame());
   const standalone = fs.statSync(source).isFile();
   const game = standalone ? path.dirname(source) : source;
-  const gameLocalization = process.platform === 'win32' && !standalone
-    ? createGameLocalization(path.join(game, 'Melvor2.exe'), log) : undefined;
   let checksumMismatch = false;
   let catalog;
   let shop;
@@ -136,7 +133,8 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       const temporary = snapshotFile + '.' + randomBytes(8).toString('hex') + '.tmp';
       try {
         const cache = fs.statSync(snapshotFile, { throwIfNoEntry: false });
-        const programTime = Math.max(...[__filename, require.resolve('./quest-catalog.cjs'), require.resolve('./catalog.cjs')]
+        const programTime = Math.max(...[__filename, require.resolve('./quest-catalog.cjs'), require.resolve('./catalog.cjs'),
+          require.resolve('./shop-catalog.cjs'), require.resolve('./game-labels.cjs'), require.resolve('./vendor/game-names-zh.json')]
           .map(file => fs.statSync(file).mtimeMs));
         const gameTime = fs.statSync(executable).mtimeMs;
         if (!cache || cache.mtimeMs < Math.max(programTime, gameTime)) {
@@ -192,7 +190,6 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     'drop-chance.js': ['text/javascript', 'drop-chance.js'],
     'feedback-credits.js': ['text/javascript', 'feedback-credits.js'],
     'desktop-account.js': ['text/javascript', 'desktop-account.js'],
-    'game-localization.js': ['text/javascript', 'game-localization.js'],
     'ui.js': ['text/javascript', 'ui.js'],
     'language.js': ['text/javascript', 'language.js'],
     'vendor/opencc/cn2t.js': ['text/javascript', 'vendor/opencc/cn2t.js']
@@ -420,7 +417,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return json(response, {
         installedBuild: latestBuild, catalogBuild: catalog.build, changed,
         source: catalog.dataSource, checksumMismatch: catalog.checksumMismatch,
-        queue: await checkQueueRuntime(), localization: changed ? 'restart-required' : gameLocalization?.status() ?? 'unavailable'
+        queue: await checkQueueRuntime()
       });
     }
     if (route === 'feedback-credits' && request.method === 'GET') {
@@ -485,20 +482,6 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       }
       noticeReservation = { version, claim: randomBytes(16).toString('hex'), expires: Date.now() + 15000 };
       return json(response, { show: true, claim: noticeReservation.claim });
-    }
-    if (route.startsWith('game-localization/')) {
-      if (!gameLocalization) return json(response, { state: 'unavailable' });
-      if (request.headers['x-calculator-game-localization'] !== '1' ||
-          (request.method !== 'GET' || request.headers.origin) && request.headers.origin !== 'http://' + host) {
-        return json(response, {}, 403);
-      }
-      const action = route.slice('game-localization/'.length);
-      if (request.method === 'GET' && action === 'status') return json(response, { state: gameLocalization.status() });
-      if (request.method === 'POST' && action === 'install') {
-        request.resume();
-        return json(response, await gameLocalization.install());
-      }
-      return json(response, {}, 404);
     }
     if (route.startsWith('character-sync/')) {
       if (request.headers['x-calculator-account'] !== '1' ||
@@ -768,6 +751,9 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       const endpoint = route.startsWith('profile/') ? 'profile' : route.startsWith('statistics/character/') ? 'statistics' : Object.hasOwn(assets, route) ? 'asset' :
         ['saves', 'shop', 'catalog'].includes(route) ? route : 'other';
       log.record('request_failed', { endpoint, code: /^[A-Z_0-9]+$/.test(error.code ?? '') ? error.code : 'read_error' });
+      if (endpoint === 'asset') {
+        return json(response, { error: '无法读取计算器界面文件。若移动过文件夹，请退出旧计算器并从新目录重新启动；否则请检查解压是否完整。 / Cannot read interface files. Restart from the new folder or check the extracted files.' }, 503);
+      }
       json(response, { error: '读取失败。可切换到手动设置。' }, 422);
     }
   }

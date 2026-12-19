@@ -59,12 +59,12 @@ test('game data without locale resources still gets bundled names for known item
 
 test('tool labels prefer the official game translation and fill missing terms from the calculator', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'game-labels.cjs'), 'utf8');
-  const dictionary = require('../vendor/own-game-zh.json');
+  const dictionary = require('../vendor/game-names-zh.json');
   const context = {
     module: { exports: {} },
     require: id => id === './game-data.cjs'
       ? { readPackedFile: () => Buffer.from('msgid "Oak Log"\nmsgstr "橡木"') }
-      : id === './vendor/own-game-zh.json' ? dictionary : id.startsWith('node:') ? require(id) : {}
+      : id === './vendor/game-names-zh.json' ? dictionary : id.startsWith('node:') ? require(id) : {}
   };
   vm.runInNewContext(source, context);
   const item = { name: 'Oak Log' };

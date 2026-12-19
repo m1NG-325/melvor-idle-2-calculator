@@ -2,15 +2,18 @@ const probability = value => Math.min(1, Math.max(0, value));
 const randomChance = chance => chance > 0 && chance < 1;
 const floorActionValue = value => Math.floor(value + Math.min(1e-7, Math.abs(value) * Number.EPSILON * 2));
 
+function modifierAppliesToAction(modifier, action) {
+  return (!modifier.skill || modifier.skill === action.skill) &&
+    ['recipe', 'category', 'location', 'subcategory', 'constellation', 'recipeType',
+      'animal', 'tool', 'trapType', 'course', 'path', 'obstacle', 'technique', 'plot']
+      .every(key => !modifier[key] || modifier[key] === action[key]);
+}
+
 function actionModifiers(action, profile, catalog, extraModifiers) {
   const stats = new Map();
   function add(modifiers, quantity = 1) {
     for (const modifier of modifiers ?? []) {
-      if ((modifier.skill && modifier.skill !== action.skill) || ['recipe', 'category', 'location', 'subcategory', 'constellation', 'recipeType'].some(
-        key => modifier[key] && modifier[key] !== action[key]
-      ) || ['animal', 'tool', 'trapType', 'course', 'path', 'obstacle', 'technique', 'plot'].some(
-        key => modifier[key] && modifier[key] !== action[key]
-      )) continue;
+      if (!modifierAppliesToAction(modifier, action)) continue;
       const scale = modifier.scalesWithLevel ? profile.levels?.[modifier.scalesWithLevel] ?? 0 : 1;
       const key = [modifier.stat, modifier.item, modifier.event].join(':');
       stats.set(key, (stats.get(key) ?? 0) + modifier.value * quantity * scale);

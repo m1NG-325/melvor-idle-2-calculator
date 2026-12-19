@@ -1,6 +1,4 @@
 const path = require('node:path');
-const { createHash } = require('node:crypto');
-const { brotliDecompressSync } = require('node:zlib');
 
 const gameAssembly = 'GamesByMalcs.Melvor2';
 const runtimeFolder = assembly => 'data_' + assembly + '_windows_x86_64';
@@ -25,6 +23,8 @@ const build27079290HuntingLayout = '32b46224c17ac521453a5ea080522241b081bf616c11
 const stock274 = '7008754a3b37326778812da123b7c0ffd0a30c757095621e76b7de4c088ba019';
 const chinese274 = '1e4d3290e14d360db02511c3f5fe7609c77c799dcb75eb1bbfaadee293ba3b32';
 const queueRuntimes = new Map([
+  // Steam 27492932
+  ['98092b71b548304091bd7b0a0e396ee245e0d99cda65c88206c4012703b72cb3', 15511952],
   [stock274, 15506832],
   [chinese274, 15497216],
   [build27079290Runtime, build27079290Size],
@@ -41,63 +41,5 @@ const queueRuntimes = new Map([
   [agilityLocalizedRuntime, localizedSize],
   [trackingLocalizedRuntime, localizedSize]
 ]);
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-// Legacy hashes remain valid for queue checks, but only the current build ships a translation patch.
-function needsRuntimeLocalization(original) {
-  return original.length === queueRuntimes.get(stock274) && digest(original) === stock274;
-}
 
-function localizeRuntime(original) {
-  if (!needsRuntimeLocalization(original)) return undefined;
-  return applyRuntimeDelta(original, require('./vendor/game-runtime-zh-duration-27435141.json').data,
-    stock274, chinese274, queueRuntimes.get(chinese274));
-}
-
-function applyRuntimeDelta(original, encoded, fromHash, targetHash, targetSize) {
-  const delta = Buffer.from(encoded, 'base64');
-  function assert(valid) { if (!valid) throw new Error('runtime-patch-invalid'); }
-  assert(delta.length >= 96 && delta.toString('ascii', 0, 8) === 'M2ZHDP02' &&
-    delta.readBigUInt64LE(8) === BigInt(original.length) && delta.readBigUInt64LE(16) === BigInt(targetSize) &&
-    delta.toString('hex', 24, 56) === fromHash && delta.toString('hex', 56, 88) === targetHash &&
-    delta.readBigUInt64LE(88) === BigInt(delta.length - 96));
-  const changes = brotliDecompressSync(delta.subarray(96), { maxOutputLength: 2 * targetSize });
-  const target = Buffer.alloc(targetSize);
-  let position = 0, written = 0;
-  while (position < changes.length) {
-    const operation = changes[position++];
-    if (operation === 255) {
-      assert(position === changes.length && written === target.length && digest(target) === targetHash);
-      return target;
-    }
-    if (operation === 0) {
-      const offset = Number(changes.readBigUInt64LE(position));
-      const length = Number(changes.readBigUInt64LE(position + 8));
-      position += 16;
-      assert(length > 0 && offset + length <= original.length && written + length <= target.length);
-      original.copy(target, written, offset, offset + length);
-      written += length;
-    } else if (operation === 1) {
-      const length = changes.readUInt32LE(position);
-      position += 4;
-      assert(length > 0 && position + length <= changes.length && written + length <= target.length);
-      changes.copy(target, written, position, position + length);
-      position += length;
-      written += length;
-    } else if (operation === 2) {
-      // A modified source range stores the byte differences modulo 256.
-      const offset = Number(changes.readBigUInt64LE(position));
-      const length = changes.readUInt32LE(position + 8);
-      position += 12;
-      assert(length > 0 && offset + length <= original.length && position + length <= changes.length &&
-        written + length <= target.length);
-      for (let index = 0; index < length; index++) {
-        target[written + index] = (original[offset + index] + changes[position + index]) & 255;
-      }
-      position += length;
-      written += length;
-    } else assert(false);
-  }
-  throw new Error('runtime-patch-invalid');
-}
-
-module.exports = { gameAssembly, runtimeFolder, gameAssemblyPath, queueRuntimes, needsRuntimeLocalization, localizeRuntime };
+module.exports = { gameAssembly, runtimeFolder, gameAssemblyPath, queueRuntimes };

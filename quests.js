@@ -338,7 +338,7 @@ function questObjectiveLabel(objective) {
     cut: '砍倒 {item} × {quantity}', mine: '敲碎 {item} × {quantity}',
     make: objective.itemCount ? '制作 {item}，产出 {quantity} 件' : '制作 {item} × {quantity} 次',
     burn: '燃烧 {item} × {quantity}', plant: '种植 {item} × {quantity}', trap: '捕获 {item} × {quantity}',
-    pickpocket: '偷窃 {item} × {quantity}', kill: '击败 {item} × {quantity}', clear: '完成 {item} × {quantity}',
+    pickpocket: '扒窃 {item} × {quantity}', kill: '击败 {item} × {quantity}', clear: '完成 {item} × {quantity}',
     observe: '观测 {item} × {quantity}', level: '{item} 达到 {quantity} 级', nodes: '解锁 {item} 的 {quantity} 个主要节点',
     unknown: '请在游戏内查看此目标。'
   };

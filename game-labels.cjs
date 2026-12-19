@@ -4,8 +4,6 @@ const { readPackage, readPackedFile } = require('./game-data.cjs');
 const { makeCatalog } = require('./catalog.cjs');
 const { makeShopCatalog } = require('./shop-catalog.cjs');
 const bundledChineseNames = require('./vendor/game-names-zh.json');
-const ownChineseNames = require('./vendor/own-game-zh.json');
-const corrections = require('./vendor/game-zh-corrections.json');
 
 function originalPackage(game, build) {
   const backups = path.join(game, 'Melvor2_简体中文', 'backups');
@@ -24,7 +22,7 @@ function originalPackage(game, build) {
 const hasChinese = text => /\p{Script=Han}/u.test(text ?? '');
 const displayText = value => typeof value === 'string' ? value : value?.Singular ?? value?.Message;
 
-function readChineseNames(executable, locale = 'zh_CN') {
+function readChineseNames(executable, locale = 'zh_CN', itemNames = new Map()) {
   const source = readPackedFile(executable, 'Locale/' + locale + '.po').toString('utf8');
   const names = new Map();
   for (const entry of source.split(/\r?\n\s*\r?\n/)) {
@@ -46,8 +44,9 @@ function readChineseNames(executable, locale = 'zh_CN') {
       }
     }
     const { msgid, msgctxt } = fields;
-    const name = Object.hasOwn(corrections, msgid) ? corrections[msgid] : fields.msgstr || fields['msgstr[0]'];
+    const name = fields.msgstr || fields['msgstr[0]'];
     if (!msgid || !hasChinese(name)) continue;
+    if (/^#\. TRANSLATORS: Item\.DisplayName\s*$/m.test(entry)) itemNames.set(msgid, name);
     const priority = (entry.includes('Data/Packages/MelvorBase.json') ? 3 : 0) +
       (!msgctxt ? 2 : msgctxt === 'PluralName' ? 1 : 0);
     if (priority > (names.get(msgid)?.priority ?? -1)) names.set(msgid, { name, priority });
@@ -64,13 +63,6 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
     } catch {
       // The installed package is enough to run without backup access.
     }
-  } else if (useAlternate) {
-    const translated = path.join(game, 'Melvor2_简体中文', 'prototype', 'Data', 'Packages', 'MelvorBase.json');
-    try {
-      if (fs.existsSync(translated)) alternate = JSON.parse(fs.readFileSync(translated, 'utf8').replace(/^\uFEFF/, ''));
-    } catch {
-      // The original data remains usable without a translation file.
-    }
   }
   const alternatives = {};
   if (alternate) {
@@ -84,17 +76,35 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
       // Only names are taken from the optional second package.
     }
   }
-  let chineseNames;
+  const simplifiedItems = new Map(), traditionalItems = new Map();
+  let chineseNames, traditionalNames;
   try {
-    chineseNames = readChineseNames(executable);
+    chineseNames = readChineseNames(executable, 'zh_CN', simplifiedItems);
   } catch {
     // Some game builds omit the Chinese locale. Keep the names that are available.
   }
+  try {
+    traditionalNames = readChineseNames(executable, 'zh_TW', traditionalItems);
+  } catch { /* Older builds may not include a Traditional Chinese locale. */ }
+  function officialName(map, original) {
+    if (!original || !map) return;
+    const exact = map.get(original)?.name;
+    if (exact || !original.includes(' · ')) return exact;
+    const parts = original.split(' · ').map(part => map.get(part)?.name);
+    if (parts.every(Boolean)) return parts.join(' · ');
+  }
+  function officialLabels(names, item = false) {
+    if (!names.en) return names;
+    const zh = (item && simplifiedItems.get(names.en)) || officialName(chineseNames, names.en);
+    const tw = (item && traditionalItems.get(names.en)) || officialName(traditionalNames, names.en);
+    if (zh) names.zh = zh;
+    if (tw) names['zh-Hant'] = tw;
+    return names;
+  }
   function chineseLabel(original, alternateName) {
-    const ownName = name => Object.hasOwn(ownChineseNames, name) ? ownChineseNames[name] : undefined;
-    const translatedName = name => chineseNames?.get(name)?.name ?? ownName(name) ??
+    const translatedName = name => chineseNames?.get(name)?.name ??
       (Object.hasOwn(bundledChineseNames, name) ? bundledChineseNames[name] : undefined);
-    const preferred = corrections[original] ?? chineseNames?.get(original)?.name ?? ownName(original);
+    const preferred = chineseNames?.get(original)?.name;
     if (preferred) return preferred;
     if (!original?.includes(' · ')) return hasChinese(alternateName) ? alternateName : translatedName(original);
     const parts = original.split(' · ');
@@ -108,18 +118,27 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
     const translated = displayText(alternate);
     const names = {};
     if (hasChinese(original)) {
-      names.zh = translated && !hasChinese(translated) ? chineseLabel(translated, original) : corrections[original] ?? original;
+      names.zh = translated && !hasChinese(translated) ? chineseLabel(translated, original) : original;
       names.en = translated && !hasChinese(translated) ? translated : humanize(id);
     } else {
       names.en = original;
       const localized = chineseLabel(original, translated);
       if (localized) names.zh = localized;
     }
-    return names;
+    return officialLabels(names);
   };
+  catalog.skillLabels = Object.fromEntries(Object.entries(catalog.xpSkills ?? {}).map(([id, fallback]) =>
+    [id, officialLabels({ en: id, zh: fallback })]));
+  for (const key of ['skills', 'xpSkills']) {
+    if (catalog[key]) catalog[key] = Object.fromEntries(Object.entries(catalog[key]).map(([id, fallback]) =>
+      [id, catalog.skillLabels[id]?.zh ?? fallback]));
+  }
+  for (const entry of [...(catalog.itemUpgrades ?? []), ...(catalog.productionPurchases ?? [])]) {
+    entry.names = label(entry.name, undefined, entry.id);
+  }
   const otherActions = new Map((alternatives.catalog?.xpActions ?? []).map(action => [action.id, action]));
   for (const [id, item] of Object.entries(catalog.items)) {
-    item.names = label(item.name, alternatives.catalog?.items[id]?.name, id);
+    item.names = officialLabels(label(item.name, alternatives.catalog?.items[id]?.name, id), true);
   }
   for (const action of new Set([...catalog.actions, ...catalog.xpActions])) {
     const other = otherActions.get(action.id);
@@ -136,6 +155,9 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   }
   const otherDungeons = new Map((alternatives.catalog?.combatDungeons ?? []).map(row => [row.id, row.name]));
   for (const dungeon of catalog.combatDungeons ?? []) {
+    for (const wave of dungeon.encounters ?? []) {
+      for (const { enemy } of wave.options) enemy.names ??= label(enemy.name, otherEnemies.get(enemy.id), enemy.id);
+    }
     dungeon.names = label(dungeon.name, otherDungeons.get(dungeon.id), dungeon.id.slice('Dungeon:'.length));
   }
   for (const key of ['combatSlots', 'combatSpells', 'statisticSubjects', 'combatAreaCategories']) {
@@ -183,7 +205,7 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
   const otherQuests = new Map((otherGuide?.quests ?? []).map(quest => [quest.id, quest.name]));
   for (const quest of catalog.questGuide.quests) quest.names = label(quest.name, otherQuests.get(quest.id), quest.id);
   for (const [ref, record] of Object.entries(catalog.questGuide.names)) {
-    record.names = label(record.name, otherGuide?.names[ref]?.name, ref.slice(ref.indexOf(':') + 1));
+    record.names = officialLabels(label(record.name, otherGuide?.names[ref]?.name, ref.slice(ref.indexOf(':') + 1)), ref.startsWith('Item:'));
   }
   const englishByChinese = new Map();
   const addReverseLabels = names => {
@@ -210,6 +232,7 @@ function addGameLabels(game, build, catalog, shop, useAlternate = true, executab
         { en: other && !hasChinese(other) ? other : name,
           zh: neutral ? name : chineseLabel(name, other) };
     }
+    officialLabels(record.names);
   }
 }
 
