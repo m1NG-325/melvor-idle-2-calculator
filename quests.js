@@ -216,6 +216,21 @@ function questQueueStep(where, objective, remaining, production) {
   return (goal || step.minutes > 0) && validQueueStep(step) ? step : undefined;
 }
 
+// Use the same quantity planner as the queue, limited to sources allowed by this objective.
+function preferredMaterialAction(item, remaining, locations) {
+  if (!item || !profile?.characterId || !productionView?.index?.bonusDrops?.has(item)) return;
+  const index = productionView.index;
+  const allowed = new Set(locations.filter(where => where.actionId && !questSourceRestrictions(where).length)
+    .map(where => where.actionId));
+  const choices = (index.producers.get(item) ?? []).filter(action => allowed.has(action.id));
+  if (choices.filter(action => isBonusDrop(index, item, action)).length < 2) return;
+  const producers = new Map(index.producers);
+  producers.set(item, choices);
+  const [plan] = planProduction(catalog, profile, { ...index, producers }, item, 0, true, productionCycle,
+    { targetQuantity: Math.max(1, Math.ceil(remaining || 0)), allowPurchases: false });
+  return plan?.steps?.at(-1)?.action?.id;
+}
+
 function questSourceList(locations, item, remaining, projections = new Map(), material = false, objective = null) {
   const container = create('div', undefined, 'quest-source-list');
   if (!locations.length) {
@@ -225,6 +240,7 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
   const list = create('ul', undefined, material ? 'quest-material-sources' : 'quest-source-paths');
   const extra = create('ul', undefined, 'quest-source-paths');
   const direct = where => Number(where.kind === 'action' && where.target?.endsWith(':' + item));
+  const preferred = preferredMaterialAction(item, remaining, locations);
   const rows = locations.map(where => {
     const restrictions = questSourceRestrictions(where);
     const output = item ?? (objective?.kind === 'make' && objective.itemCount ? objective.id : null);
@@ -233,6 +249,11 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
     return { where, production, restrictions };
   })
     .sort((a, b) => {
+      if (preferred) {
+        const preferredRow = row => Number(!row.restrictions.length && row.where.actionId === preferred);
+        const priority = preferredRow(b) - preferredRow(a);
+        if (priority) return priority;
+      }
       const timeA = a.production.time ?? Infinity;
       const timeB = b.production.time ?? Infinity;
       return (timeA === timeB ? 0 : timeA - timeB) || (b.production.rate ?? 0) - (a.production.rate ?? 0) ||
@@ -281,7 +302,7 @@ function questSourceList(locations, item, remaining, projections = new Map(), ma
       let steps = step ? [step] : [];
       if (!step) {
         const plan = planProduction(catalog, profile, productionView.index, null, 0, true, productionCycle,
-          { shopping: new Map([[item, objective.quantity]]) });
+          { shopping: new Map([[item, objective.quantity]]), allowPurchases: false });
         if (plan && !plan.missing.length) steps = productionQueueSteps(plan);
       }
       const skills = actionQueue.status.skills ?? catalog.queueSkills;
@@ -403,7 +424,9 @@ function renderQuestRoute(quest, activeStep, savedQuest) {
         const sources = objective.item ? questSourcesFor(objective.item, objective.skill) : objective.locations ?? [];
         const row = create('li');
         row.append(questObjectiveLabel(objective));
-        const where = sources.find(location => !questSourceRestrictions(location).length) ?? sources[0];
+        const preferred = preferredMaterialAction(objective.item, progress.remaining, sources);
+        const where = (preferred && sources.find(location => location.actionId === preferred && !questSourceRestrictions(location).length)) ||
+          sources.find(location => !questSourceRestrictions(location).length) || sources[0];
         if (where) {
           row.append(create('small', questSourceLabel(where), 'muted'));
           appendQuestRestrictions(row, questSourceRestrictions(where));

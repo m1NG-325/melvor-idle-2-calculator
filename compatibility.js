@@ -22,7 +22,7 @@ function renderCompatibility() {
     compatible: profile?.unverified ? '存档格式尚未验证，暂时无法挂机。请检查工具更新。' :
       profile?.characterId && !profileReadError ? '游戏运行文件和当前存档均已通过队列校验。' :
         '游戏运行文件已通过队列校验。执行前仍要选择有效存档。',
-    incompatible: '当前运行文件未通过校验。仍可规划队列。若曾修改过运行文件，可用 Steam 验证完整性后重测。',
+    incompatible: '运行文件与当前工具不匹配。请确认工具已更新，若修改过游戏文件，可用 Steam 验证后重新检测。仍不通过时，请反馈游戏构建号和工具版本。',
     unknown: '暂时无法确认运行文件。检查游戏是否安装完整，再点重新检测。',
     unavailable: '当前只可规划队列。执行需要支持的 Windows 游戏安装。'
   }[report?.queue] ?? (webMode ? '网页版可规划队列。实际执行取决于已绑定电脑的运行状态。' : '正在检查行动列队兼容性…');

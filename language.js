@@ -297,8 +297,8 @@ const english = {
   '游戏数据已读取，可以正常计算。': 'Game data loaded. Calculations are available.',
   '请重启工具读取新构建。校验通过后才能执行队列。': 'Restart the calculator to read the new build and verify it before running a queue.',
   '游戏运行文件已通过队列校验。执行前仍要选择有效存档。': 'Game files passed the queue check. Select a valid save before running a queue.',
-  '当前运行文件未通过校验。仍可规划队列。若曾修改过运行文件，可用 Steam 验证完整性后重测。':
-    'The current runtime failed verification. Queue planning is still available. If game files were modified, verify them in Steam and check again.',
+  '运行文件与当前工具不匹配。请确认工具已更新，若修改过游戏文件，可用 Steam 验证后重新检测。仍不通过时，请反馈游戏构建号和工具版本。':
+    'Check for calculator updates. If game files were modified, verify them in Steam and recheck. If the mismatch persists, report the game build and calculator version.',
   '暂时无法确认运行文件。检查游戏是否安装完整，再点重新检测。': 'The runtime could not be verified. Check the game installation and try again.',
   '当前只可规划队列。执行需要支持的 Windows 游戏安装。': 'Queue planning is available. Running a queue requires a supported Windows installation.',
   '网页版可规划队列。实际执行取决于已绑定电脑的运行状态。': 'The web calculator can plan queues. Running them depends on the linked computer.',
@@ -400,7 +400,7 @@ const english = {
   "最近执行记录": "Recent Step Results",
   "正在检查行动列队兼容性…": "Checking Action Queue compatibility\u2026",
   "游戏构建 {build} · 行动列队运行文件已通过校验": "Game build {build} \u00b7 Action Queue runtime verified",
-  "游戏构建 {build} · 运行文件未通过行动列队校验，仍可使用计算功能": "Game build {build} \u00b7 Queue runtime incompatible. Calculators are still available",
+  "游戏构建 {build} · 运行文件与当前工具不匹配，请检查工具更新或打开兼容性检查重新检测": "Game build {build} \u00b7 Game files do not match this calculator. Check for calculator updates or retry in Compatibility Check.",
   "游戏构建 {build} · 暂无法确认行动列队兼容性": "Game build {build} \u00b7 Queue compatibility could not be confirmed",
   "游戏构建 {build} · 当前只可规划队列": "Game build {build} \u00b7 Queue planning available",
   "第 {round} 轮 · 第 {step} 步": "Round {round} \u00b7 Step {step}",
@@ -542,7 +542,7 @@ const english = {
   '查看发布页面': 'Open release page',
   '候选配装较多，已显示限时比较中通过验证的方案。': 'There are many possible loadouts. Showing a verified plan from the time-limited comparison.',
   '反馈内容': 'Feedback',
-  '附上本次运行日志': 'Attach the current session log',
+  '附上本次运行日志（含兼容性检查）': 'Attach the current session log (includes compatibility checks)',
   '反馈会发送给工具维护者。请勿填写密码或其他私密信息。': 'Feedback goes to the maintainer. Leave out passwords and private information.',
   '提交反馈': 'Submit feedback',
   '正在提交反馈…': 'Submitting feedback…',
