@@ -15,12 +15,20 @@ const packagedBridge = path.join(__dirname, 'vendor', 'calculator-queue-bridge.j
 const hasBridgeAssembly = () => existsSync(localBridge) || existsSync(packagedBridge);
 const directQueueSkills = ['Woodcutting', 'Mining', 'Fishing', 'Cooking', 'Smithing', 'Crafting',
   'Fletching', 'Runecrafting', 'Beastcrafting', 'Firemaking', 'Hunting', 'Herblore', 'Astrology', 'Thieving', 'Agility'];
-async function verifyBridgeRuntime(file, signal) {
+async function verifyBridgeRuntime(file, signal, details = {}) {
   const { size } = await fs.stat(file);
-  if (![...queueRuntimes.values()].includes(size)) throw new Error('bridge-build');
+  details.runtimeSize = size;
+  if (![...queueRuntimes.values()].includes(size)) {
+    details.reason = 'size-mismatch';
+    throw new Error('bridge-build');
+  }
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file, { highWaterMark: 256 * 1024, signal })) hash.update(chunk);
-  if (queueRuntimes.get(hash.digest('hex')) !== size) throw new Error('bridge-build');
+  details.runtimeSha256 = hash.digest('hex');
+  if (queueRuntimes.get(details.runtimeSha256) !== size) {
+    details.reason = 'hash-mismatch';
+    throw new Error('bridge-build');
+  }
 }
 
 function bridgeOverrides(original) {

@@ -164,6 +164,17 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
   const roundUp = value => Math.ceil(value - Math.abs(value) * Number.EPSILON * 4);
   const enough = (available, required) => available >= required - Math.abs(required) * Number.EPSILON * 4;
   const inventory = (state, id) => (state.made.get(id) ?? 0) + (state.bank.get(id) ?? 0) + (state.supplied.get(id) ?? 0);
+  // Compare the extra value earned while obtaining a random material. Counting it
+  // here does not sell anything or change the user's projected cash proceeds.
+  function materialValue(state, targetId) {
+    let value = state.direct - state.bankCost - state.goldCost - state.externalCost;
+    for (const [id, amount] of state.made) {
+      if (id === targetId || shopping?.has(id) || profile.keep?.includes(id) ||
+          keptItems.has(id) || fishingSpecials.has(id)) continue;
+      value += amount * price(id);
+    }
+    return value;
+  }
   const saleValue = (state, except) => {
     let total = 0;
     for (const [id, quantity] of state.made) {
@@ -186,6 +197,9 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     let bestScore = Infinity;
     let bestCost = Infinity;
     const sources = [];
+    const compareDrops = strategy.quantityMix && !strategy.xp && !preview && index.bonusDrops?.get(id)?.size > 1;
+    const baseline = compareDrops ? materialValue(state, id) : 0;
+    let bestDrop, bestRate = -Infinity;
     function consider(candidate) {
       if (!enough(inventory(candidate, id), needed)) return;
       const cost = candidate.bankCost + candidate.goldCost + candidate.externalCost - candidate.direct -
@@ -208,11 +222,26 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         sources.push({ model, amount });
         const cycles = Math.max(1, roundUp(missing / amount));
         if (!Number.isSafeInteger(cycles)) continue;
-        if (!strategy.xp && strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
+        const bonus = compareDrops && isBonusDrop(index, id, action) && model.randomItems.has(id);
+        if (!bonus && !strategy.xp && strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
         const candidate = copy(state);
-        if (run(candidate, model, cycles, nextTrail, timeLimit, strategy, after)) consider(candidate);
+        if (!run(candidate, model, cycles, nextTrail, timeLimit, strategy, after)) continue;
+        if (bonus && candidate.seconds > state.seconds && enough(inventory(candidate, id), needed)) {
+          const rate = (materialValue(candidate, id) - baseline) / (candidate.seconds - state.seconds);
+          if (!bestDrop || rate > bestRate + 1e-9 ||
+              (Math.abs(rate - bestRate) <= 1e-9 && candidate.seconds < bestDrop.seconds)) {
+            bestDrop = candidate;
+            bestRate = rate;
+          }
+        } else consider(candidate);
       }
-      if (best) break;
+      if (best || bestDrop) break;
+    }
+    // A regular recipe can still win on time. Avoid mixing in a faster but
+    // less valuable drop source just to save a fraction of one cycle.
+    if (bestDrop) {
+      consider(bestDrop);
+      return best;
     }
     if (strategy.quantityMix && sources.length > 1) {
       const sorted = sources.sort((a, b) => a.model.seconds / a.amount - b.model.seconds / b.amount);
@@ -521,14 +550,26 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     .filter(([, actions]) => actions.some(action => action.costs.length)).map(([id]) => id));
   const results = [];
   const autoRanking = !target && !items;
+  function compareTimedPlans(a, b) {
+    const priority = focusValue(b) - focusValue(a) || b.net - a.net;
+    if (priority) return priority;
+    if (!xpFocus && !sellByproducts && index.bonusDrops?.get(a.item)?.size > 1 &&
+        [a, b].every(plan => isBonusDrop(index, plan.item, plan.steps.at(-1).action))) {
+      const retained = plan => plan.byproducts.reduce((sum, row) =>
+        sum + (profile.keep?.includes(row.id) || keptItems.has(row.id) || fishingSpecials.has(row.id)
+          ? 0 : price(row.id) * row.quantity), 0);
+      const difference = retained(b) - retained(a);
+      if (difference) return difference;
+    }
+    return a.seconds - b.seconds;
+  }
   for (const item of targets) {
     let best = byQuantity ? solve(item) : null;
     for (const action of byQuantity ? [] : index.producers.get(item) ?? []) {
       if (action.kind === 'ShopPurchase') continue;
       if (autoRanking && (!action.costs?.length || isBonusDrop(index, item, action))) continue;
       const plan = solve(item, action);
-      if (plan && (!best || focusValue(plan) > focusValue(best) || (focusValue(plan) === focusValue(best) &&
-        (plan.net > best.net || (plan.net === best.net && plan.seconds < best.seconds))))) best = plan;
+      if (plan && (!best || compareTimedPlans(plan, best) < 0)) best = plan;
     }
     if (best || target || items) results.push(best ?? { item });
   }

@@ -776,7 +776,7 @@ function showQueueRun() {
   const compatibility = {
     checking: '正在检查行动列队兼容性…',
     compatible: '游戏构建 {build} · 行动列队运行文件已通过校验',
-    incompatible: '游戏构建 {build} · 运行文件未通过行动列队校验，仍可使用计算功能',
+    incompatible: status.buildChanged ? '请重启工具读取新构建。校验通过后才能执行队列。' : '游戏构建 {build} · 运行文件与当前工具不匹配，请检查工具更新或打开兼容性检查重新检测',
     unknown: '游戏构建 {build} · 暂无法确认行动列队兼容性',
     unavailable: '游戏构建 {build} · 当前只可规划队列'
   }[status.compatibility];

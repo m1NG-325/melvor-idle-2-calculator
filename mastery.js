@@ -198,6 +198,31 @@ function masteryFinalSteps(task, skill, action, model, remaining, margin = MASTE
   return null;
 }
 
+// Random item objectives can share one drop table across many actions.
+// Compare the value of the other drops. The requested item stays in the bank.
+function masteryProfitOrder(options, task, character) {
+  if (masteryKinds[task.kind] !== 'item' || options.length < 2) return false;
+  const item = task.target.item;
+  const randomOnly = options.every(({ model }) => {
+    const drops = model.drops.filter(row => row.id === item && row.quantity > 0);
+    return drops.length && drops.every(row => row.random) &&
+      (drops.every(row => ['hit', 'special', 'event', 'collectable', 'junk'].includes(row.source)) ||
+        drops.reduce((sum, row) => sum + row.quantity, 0) < 1);
+  });
+  if (!randomOnly) return false;
+  const settings = { hours: 1, seconds: 3600, sell: true, sellSpecial: true,
+    keptDrops: new Set([item]), includeRisky: true, ignoreStock: true };
+  for (const option of options) {
+    const profit = evaluate(option.action, character, catalog, settings)?.netPerHour;
+    if (Number.isFinite(profit)) option.profitPerHour = profit;
+  }
+  return options.some(option => option.profitPerHour != null);
+}
+
+function compareMasteryOptions(a, b) {
+  return (b.profitPerHour ?? -Infinity) - (a.profitPerHour ?? -Infinity) || a.seconds - b.seconds;
+}
+
 // Plan one task from the given character state. Returns the best plan, or the reason it can't be automated.
 function planMasteryTask(task, skill, state, character, models = new Map()) {
   const amount = masteryRemaining(task, state, character, skill);
@@ -231,15 +256,15 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
   if (!options.length) {
     return { status: locked ? 'locked' : 'manual', amount, reason: locked ?? t('没有可执行此任务的行动') };
   }
-  options.sort((a, b) => a.seconds - b.seconds);
+  const byProfit = masteryProfitOrder(options, task, character);
+  options.sort(compareMasteryOptions);
   let best;
   let shortage;
-  // Compare actions from the fastest final step down, until the best plan so far can't be beaten.
   let tried = 0;
   for (const option of options) {
-    if (tried >= MASTERY_CANDIDATE_LIMIT) break;
-    // Options are sorted by the final action's own time, which no plan can beat, so later ones can't be faster.
-    if (best && option.seconds >= best.seconds) break;
+    if (!byProfit && tried >= MASTERY_CANDIDATE_LIMIT) break;
+    // The final action time is a lower bound on the plan including preparation.
+    if (best && compareMasteryOptions(option, best) >= 0) break;
     const { model, attempts } = option;
     const costsFor = count => model.inputs.map(input => ({ ...input, required: Math.ceil(model.inputRequired(input.qty, count) - 1e-9) }));
     const costs = costsFor(attempts);
@@ -283,7 +308,8 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
     }
     const steps = [...(materials.steps.length ? productionQueueSteps(materials) : []), ...finalSteps];
     if (!steps.length || !steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill))) continue;
-    if (!best || seconds < best.seconds) best = { ...option, seconds, steps, materials, shopping };
+    const candidate = { ...option, seconds, steps, materials, shopping };
+    if (!best || compareMasteryOptions(candidate, best) < 0) best = candidate;
   }
   if (best) return { status: 'ready', amount, ...best };
   if (shortage) return { status: 'materials', amount, ...shortage, reason: t('缺少材料：{items}', { items: shortage.missing.join(' · ') }) };
@@ -707,6 +733,9 @@ function renderMastery() {
       detail.append(create('span', masteryActionName(plan.action)));
       const prep = plan.materials?.steps?.length ?? 0;
       const parts = [formatXpDuration(plan.seconds / 3600), prep && t('含备料 {count} 步', { count: fullNumber(prep) })].filter(Boolean);
+      if (plan.status === 'ready' && Number.isFinite(plan.profitPerHour)) {
+        parts.push(t('每小时净收益') + ' ' + formatGp(plan.profitPerHour));
+      }
       detail.append(create('small', parts.join(' · '), 'muted'));
     }
     if (plan.reason) detail.append(create('small', plan.reason, 'production-restriction'));

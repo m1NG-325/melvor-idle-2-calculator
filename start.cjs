@@ -219,7 +219,19 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     ? createGameBridge(game, { report: log.record }) : undefined;
   const canCheckQueue = gameBridge && dataSource !== 'last-readable-build';
   let queueCompatibility = canCheckQueue ? 'checking' : 'unavailable';
+  let lastSaveCheck = 'not-loaded';
+  let runtimeCheck = {};
   let queueCheck;
+  let nextRuntimeRetry = 0;
+  function queueRuntimeStatus() {
+    const build = currentGameBuild();
+    if (gameBuildChanged(build)) return { build, compatibility: 'incompatible', buildChanged: true };
+    // A failed startup check disables Start. Retry in the background without blocking status requests.
+    if (['incompatible', 'unknown'].includes(queueCompatibility) && !queueCheck && Date.now() >= nextRuntimeRetry) {
+      void checkQueueRuntime();
+    }
+    return { build, compatibility: queueCompatibility };
+  }
   function currentGameBuild() {
     try { return standalone ? installedBuild : getBuild(game); }
     catch { return '未知'; }
@@ -231,15 +243,43 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   function checkQueueRuntime() {
     if (!canCheckQueue || gameBuildChanged()) return Promise.resolve(currentQueueCompatibility());
     if (queueCheck) return queueCheck;
-    queueCheck = verifyBridgeRuntime(gameAssemblyPath(game), AbortSignal.timeout(10000))
+    const details = {};
+    queueCheck = verifyBridgeRuntime(gameAssemblyPath(game), AbortSignal.timeout(10000), details)
       .then(() => { queueCompatibility = 'compatible'; }, error => {
+        details.reason ??= error.name === 'AbortError' ? 'timeout' :
+          ['ENOENT', 'EACCES', 'EPERM', 'EBUSY'].includes(error.code) ? error.code : 'read-error';
         queueCompatibility = error.message === 'bridge-build' ? 'incompatible' : 'unknown';
       })
       .then(currentQueueCompatibility)
-      .finally(() => { queueCheck = undefined; });
+      .finally(() => {
+        runtimeCheck = details;
+        nextRuntimeRetry = Date.now() + 30000;
+        queueCheck = undefined;
+      });
     return queueCheck;
   }
   if (canCheckQueue) void checkQueueRuntime();
+
+  async function compatibilitySnapshot() {
+    await checkQueueRuntime();
+    const latestBuild = currentGameBuild();
+    const changed = gameBuildChanged(latestBuild);
+    const report = {
+      installedBuild: latestBuild, catalogBuild: catalog.build, changed,
+      source: catalog.dataSource, checksumMismatch: !!catalog.checksumMismatch,
+      queue: changed ? 'incompatible' : queueCompatibility
+    };
+    const diagnostics = changed ? { reason: 'restart-required' } :
+      !canCheckQueue ? { reason: gameBridge ? 'cached-data' : !hasBridgeAssembly() ? 'bridge-missing' : 'unsupported-install' } :
+      runtimeCheck;
+    log.record('compatibility_check', { ...report, save: lastSaveCheck, ...diagnostics });
+    return report;
+  }
+
+  async function diagnosticLog() {
+    await compatibilitySnapshot();
+    return log.download();
+  }
   const checkpointFile = path.join(root, 'calculator-queue-checkpoint.json');
   const actionRunner = gameBridge && dataSource !== 'last-readable-build' ? createActionRunner(gameBridge, directTargets, {
     report: log.record, toolSlots: catalog.skillToolSlots, items: catalog.items, resolveCharacter: queueCharacter,
@@ -379,10 +419,12 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       if (data.characterId !== characterId) continue;
       if (read === loadSaveProfile) {
         if (manual && file !== manual) data.saveFallback = true;
+        lastSaveCheck = data.unverified ? 'unverified' : 'loaded';
         log.record('profile_loaded');
       }
       return json(response, data);
     }
+    if (read === loadSaveProfile) lastSaveCheck = 'unavailable';
     if (failure) throw failure;
     return json(response, { error: '角色存档已变化，请重新读取存档。' }, files.length ? 409 : 404);
   }
@@ -412,13 +454,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return json(response, { changed: gameBuildChanged() });
     }
     if (route === 'compatibility' && request.method === 'GET') {
-      const latestBuild = currentGameBuild();
-      const changed = gameBuildChanged(latestBuild);
-      return json(response, {
-        installedBuild: latestBuild, catalogBuild: catalog.build, changed,
-        source: catalog.dataSource, checksumMismatch: catalog.checksumMismatch,
-        queue: await checkQueueRuntime()
-      });
+      return json(response, await compatibilitySnapshot());
     }
     if (route === 'feedback-credits' && request.method === 'GET') {
       const session = desktopAccount.cookie();
@@ -441,12 +477,14 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       const message = typeof data?.message === 'string' ? data.message.trim() : '';
       if (method === 'POST' && (!message || message.length > 4000)) return json(response, {}, 400);
       if (desktopAccount.cookie() !== session) return json(response, {}, 409);
+      const attachedLog = method === 'POST' && data.includeLog === true ? (await diagnosticLog()).slice(-24000) : undefined;
+      if (desktopAccount.cookie() !== session) return json(response, {}, 409);
       const upstream = await fetch(accountOrigin + '/api/feedback', {
         method, redirect: 'error', signal: AbortSignal.timeout(10000),
         headers: { ...(method === 'POST' && { Origin: accountOrigin, 'Content-Type': 'application/json' }),
           Cookie: session },
         body: method === 'GET' ? undefined : JSON.stringify({ message, version: VERSION, platform: 'desktop',
-          ...(data.includeLog === true && { log: log.download().slice(-24000) }) })
+          log: attachedLog })
       });
       const result = await upstream.json().catch(() => null);
       if (desktopAccount.cookie() !== session) return json(response, {}, 409);
@@ -544,7 +582,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     if (route.startsWith('action-runner/')) {
       if (!actionRunner) return json(response, { state: 'unavailable', compatibility: queueCompatibility, build: catalog.build });
       if (route === 'action-runner/status' && request.method === 'GET') {
-        return json(response, { ...actionRunner.status(true), compatibility: currentQueueCompatibility(), build: currentGameBuild() });
+        return json(response, { ...actionRunner.status(true), ...queueRuntimeStatus() });
       }
       if (request.method !== 'POST' || request.headers.origin !== 'http://' + host ||
           request.headers['x-calculator-action-runner'] !== '1') return json(response, { state: 'failed' }, 403);
@@ -552,8 +590,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
         try {
           if (['action-runner/start', 'action-runner/resume', 'action-runner/equip-combat'].includes(route) &&
               await checkQueueRuntime() !== 'compatible') {
-            return json(response, { ...actionRunner.status(true), state: 'bridge-build', compatibility: currentQueueCompatibility(),
-              build: currentGameBuild() }, 409);
+            return json(response, { ...actionRunner.status(true), state: 'bridge-build', ...queueRuntimeStatus() }, 409);
           }
           if (route === 'action-runner/cancel' || route === 'action-runner/cancel-keep') {
             actionRunner.cancel({ keepAction: route === 'action-runner/cancel-keep' });
@@ -604,7 +641,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
             if (!selected) return json(response, { state: 'character-not-found' }, 409);
             actionRunner.start(steps, selected.name, repeat, characterId, selected.saveHash);
           } else return json(response, { state: 'failed' }, 404);
-          return json(response, { ...actionRunner.status(true), compatibility: currentQueueCompatibility(), build: currentGameBuild() });
+          return json(response, { ...actionRunner.status(true), ...queueRuntimeStatus() });
         } catch (error) {
           const state = ['busy', 'invalid-queue', 'queue-changed', 'character-mismatch', 'character-not-found'].includes(error.message) ? error.message :
             error.name === 'AbortError' ? 'cancelled' : 'failed';
@@ -691,11 +728,12 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       }
       if (route === 'preferences') return json(response, readPreferences(preferencesFile));
       if (route === 'diagnostics/log') {
+        const contents = await diagnosticLog();
         response.writeHead(200, {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Disposition': 'attachment; filename="Melvor-Idle-2-Calculator.log"'
         });
-        return response.end(log.download());
+        return response.end(contents);
       }
       if (route === 'catalog') return json(response, catalog);
       if (route === 'shop') return json(response, shop);
@@ -735,6 +773,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       const saveFile = saves[Number(legacyProfile)];
       if (saveFile) {
         const data = loadSaveProfile(saveFile);
+        lastSaveCheck = data.unverified ? 'unverified' : 'loaded';
         log.record('profile_loaded');
         return json(response, data);
       }
@@ -750,6 +789,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       console.error(error.message);
       const endpoint = route.startsWith('profile/') ? 'profile' : route.startsWith('statistics/character/') ? 'statistics' : Object.hasOwn(assets, route) ? 'asset' :
         ['saves', 'shop', 'catalog'].includes(route) ? route : 'other';
+      if (endpoint === 'profile') lastSaveCheck = 'read-error';
       log.record('request_failed', { endpoint, code: /^[A-Z_0-9]+$/.test(error.code ?? '') ? error.code : 'read_error' });
       if (endpoint === 'asset') {
         return json(response, { error: '无法读取计算器界面文件。若移动过文件夹，请退出旧计算器并从新目录重新启动；否则请检查解压是否完整。 / Cannot read interface files. Restart from the new folder or check the extracted files.' }, 503);
