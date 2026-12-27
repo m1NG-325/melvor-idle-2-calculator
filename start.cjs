@@ -7,15 +7,15 @@ const { Script } = require('node:vm');
 const { promisify } = require('node:util');
 const { gzipSync, gunzipSync } = require('node:zlib');
 const { findSteamGame, getBuild, readPackage } = require('./game-data.cjs');
-const { gameAssemblyPath } = require('./game-runtime.cjs');
+const { gameAssemblyPath, queueRuntimes } = require('./game-runtime.cjs');
 const { makeCatalog } = require('./catalog.cjs');
 const { makeShopCatalog } = require('./shop-catalog.cjs');
 const { addGameLabels } = require('./game-labels.cjs');
 const { findSaves, readHeader, readProfile, readCharacterStatistics, readCharacterSnapshot } = require('./saves.cjs');
 const { VERSION, RELEASES_URL, checkForUpdate, createLog } = require('./runtime.cjs');
-const { installUpdate, installedUpdates } = require('./updater.cjs');
+const { compatibilityEntry, installUpdate, installedUpdates } = require('./updater.cjs');
 const { createActionRunner } = require('./action-runner.cjs');
-const { createGameBridge, directQueueSkills, hasBridgeAssembly, verifyBridgeRuntime } = require('./game-bridge.cjs');
+const { bridgeDigest, createGameBridge, directQueueSkills, hasBridgeAssembly, verifyBridgeRuntime } = require('./game-bridge.cjs');
 const { accountOrigin, createDesktopAccount, readAccountJson } = require('./desktop-account.cjs');
 const { createDesktopCredentialStore } = require('./desktop-credentials.cjs');
 const { createDesktopStartup, acquireDesktopRun } = require('./desktop-startup.cjs');
@@ -93,6 +93,36 @@ async function writePreferences(request, response, json, preferencesFile, log, o
   }
 }
 
+function compareGameContent(previous, current) {
+  function index(c) {
+    const fromRows = rows => Object.fromEntries((rows ?? []).map(row => [row.id, row]));
+    return {
+      '物品': c.items, '技能': c.xpSkills, '行动与配方': fromRows(c.xpActions),
+      '怪物': fromRows(c.combatTargets), '商店加成': c.shopModifiers, '星象学加成': c.astrologyModifiers,
+      '宠物加成': c.petModifiers, '精通任务': fromRows(Object.values(c.mastery ?? {}).flatMap(group => group.tasks))
+    };
+  }
+  const before = index(previous);
+  const changes = [];
+  for (const [section, next] of Object.entries(index(current))) {
+    const prior = before[section];
+    if (!prior || !next) continue;
+    const groups = { '新增': [], '移除': [], '变更': [] };
+    for (const id of new Set([...Object.keys(prior), ...Object.keys(next)])) {
+      const type = !Object.hasOwn(prior, id) ? '新增' : !Object.hasOwn(next, id) ? '移除' :
+        JSON.stringify(prior[id]) !== JSON.stringify(next[id]) ? '变更' : null;
+      if (!type) continue;
+      const row = next[id] ?? prior[id];
+      const name = typeof row === 'string' ? row : row?.name;
+      groups[type].push(typeof name === 'string' && name !== id ? name + ' (' + id + ')' : id);
+    }
+    for (const [type, entries] of Object.entries(groups)) {
+      if (entries.length) changes.push({ section, type, entries });
+    }
+  }
+  return changes;
+}
+
 async function launch({ root = __dirname, args = process.argv.slice(2), updateNotice, pickSave = chooseSaveFile, reportAddress } = {}) {
   const log = createLog(root);
   const preferencesFile = path.join(root, 'calculator-settings.json');
@@ -113,6 +143,11 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   let shop;
   const executable = standalone ? source : path.join(game, 'Melvor2.exe');
   const installedBuild = standalone ? '未知' : getBuild(game);
+  function contentCounts(source) {
+    return { items: Object.keys(source.items).length, actions: source.xpActions.length,
+      tasks: Object.values(source.mastery ?? {}).reduce((n, group) => n + group.tasks.length, 0) };
+  }
+  let previousContent;
   const snapshotFile = path.join(root, 'calculator-game-data.json.gz');
   let dataSource = standalone ? 'selected-file' : 'installed';
   try {
@@ -137,8 +172,19 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
           require.resolve('./shop-catalog.cjs'), require.resolve('./game-labels.cjs'), require.resolve('./vendor/game-names-zh.json')]
           .map(file => fs.statSync(file).mtimeMs));
         const gameTime = fs.statSync(executable).mtimeMs;
-        if (!cache || cache.mtimeMs < Math.max(programTime, gameTime)) {
-          fs.writeFileSync(temporary, gzipSync(JSON.stringify({ catalog, shop })), { flag: 'wx' });
+        let snapshotChanged = !cache || cache.mtimeMs < Math.max(programTime, gameTime);
+        if (cache && cache.size < 12 * 1024 * 1024 && /^\d+$/.test(installedBuild)) {
+            try {
+              const snapshot = JSON.parse(gunzipSync(fs.readFileSync(snapshotFile), { maxOutputLength: 48 * 1024 * 1024 }));
+              const prior = snapshot.catalog;
+              if (/^\d+$/.test(prior.build) && prior.build !== installedBuild) {
+                snapshotChanged = true;
+                previousContent = { build: prior.build, ...contentCounts(prior), changes: compareGameContent(prior, catalog) };
+              } else if (prior.build === installedBuild) previousContent = snapshot.previousContent ?? prior.previousContent;
+            } catch { snapshotChanged = true; }
+        }
+        if (snapshotChanged) {
+          fs.writeFileSync(temporary, gzipSync(JSON.stringify({ catalog, shop, previousContent })), { flag: 'wx' });
           fs.renameSync(temporary, snapshotFile);
         }
       } catch (error) { log.record('game_data_snapshot_unavailable', { code: error.code ?? 'write-failed' }); }
@@ -163,7 +209,20 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   const constellations = catalog.xpActions.filter(action => action.kind === 'Astrology');
   const saveOptions = [catalog.xpSkills, shop.levelSkills, catalog.mastery, constellations,
     (component, skill) => log.record('save_component_unreadable', { component, skill }), catalog.items];
-  const loadSaveProfile = file => readProfile(file, ...saveOptions);
+  // Cache only a stable read. Manual selection and fallback annotations belong to the request.
+  let cachedProfile;
+  const fileStamp = file => {
+    const s = fs.statSync(file, { bigint: true });
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  };
+  const loadSaveProfile = file => {
+    const stamp = fileStamp(file);
+    if (cachedProfile?.file === file && cachedProfile.stamp === stamp) return { ...cachedProfile.data };
+    const data = readProfile(file, ...saveOptions);
+    if (fileStamp(file) !== stamp) throw new Error('save-changed');
+    cachedProfile = { file, stamp, data };
+    return { ...data };
+  };
   log.record('game_data_loaded', { build: /^\d+$/.test(catalog.build) ? catalog.build : 'unknown',
     gpActions: catalog.actions.length, xpActions: catalog.xpActions.length, source: catalog.dataSource, checksumMismatch });
   const assets = {
@@ -213,10 +272,11 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     if (!directTargets.has(oldKey)) directTargets.set(oldKey, definition);
   }
   catalog.queueSkills = directQueueSkills;
+  const runtimes = new Map(queueRuntimes);
   const gameBridge = process.platform === 'win32' &&
     (!standalone || path.basename(source).toLowerCase() === 'melvor2.exe') &&
     hasBridgeAssembly()
-    ? createGameBridge(game, { report: log.record }) : undefined;
+    ? createGameBridge(game, { report: log.record, runtimes }) : undefined;
   const canCheckQueue = gameBridge && dataSource !== 'last-readable-build';
   let queueCompatibility = canCheckQueue ? 'checking' : 'unavailable';
   let lastSaveCheck = 'not-loaded';
@@ -244,7 +304,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
     if (!canCheckQueue || gameBuildChanged()) return Promise.resolve(currentQueueCompatibility());
     if (queueCheck) return queueCheck;
     const details = {};
-    queueCheck = verifyBridgeRuntime(gameAssemblyPath(game), AbortSignal.timeout(10000), details)
+    queueCheck = verifyBridgeRuntime(gameAssemblyPath(game), AbortSignal.timeout(10000), details, runtimes)
       .then(() => { queueCompatibility = 'compatible'; }, error => {
         details.reason ??= error.name === 'AbortError' ? 'timeout' :
           ['ENOENT', 'EACCES', 'EPERM', 'EBUSY'].includes(error.code) ? error.code : 'read-error';
@@ -273,7 +333,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       !canCheckQueue ? { reason: gameBridge ? 'cached-data' : !hasBridgeAssembly() ? 'bridge-missing' : 'unsupported-install' } :
       runtimeCheck;
     log.record('compatibility_check', { ...report, save: lastSaveCheck, ...diagnostics });
-    return report;
+    return { ...report, counts: contentCounts(catalog), previousContent, reason: diagnostics?.reason, runtimeSize: diagnostics?.runtimeSize };
   }
 
   async function diagnosticLog() {
@@ -283,6 +343,13 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
   const checkpointFile = path.join(root, 'calculator-queue-checkpoint.json');
   const actionRunner = gameBridge && dataSource !== 'last-readable-build' ? createActionRunner(gameBridge, directTargets, {
     report: log.record, toolSlots: catalog.skillToolSlots, items: catalog.items, resolveCharacter: queueCharacter,
+    masteryComplete(id, skill, task) {
+      if (!catalog.mastery?.[skill]?.tasks.some(entry => entry.id === task)) return false;
+      const file = characterFiles(id)[0];
+      if (!file) return false;
+      const data = loadSaveProfile(file);
+      return data.characterId === id && !data.unverified && data.masteryTasks?.[skill]?.[task]?.complete === true;
+    },
     loadCheckpoint() {
       if (!fs.existsSync(checkpointFile) || fs.statSync(checkpointFile).size > preferencesLimit) return;
       return JSON.parse(fs.readFileSync(checkpointFile, 'utf8'));
@@ -450,6 +517,26 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       return;
     }
     const route = pathname.slice(prefix.length);
+    if (route === 'compatibility/update' && request.method === 'POST') {
+      if (request.headers.origin !== 'http://' + host || request.headers['x-calculator-update'] !== 'compatibility') {
+        return json(response, { error: 'origin' }, 403);
+      }
+      if (!canCheckQueue || checksumMismatch || gameBuildChanged() || queueCompatibility !== 'incompatible' ||
+          actionRunner?.active()) return json(response, { updated: false });
+      try {
+        const entry = await compatibilityEntry(VERSION, installedBuild, await bridgeDigest());
+        if (entry && !gameBuildChanged() && !actionRunner?.active()) {
+          await verifyBridgeRuntime(gameAssemblyPath(game), AbortSignal.timeout(10000), {}, new Map([[entry.sha256, entry.size]]));
+          if (gameBuildChanged()) return json(response, { updated: false });
+          runtimes.set(entry.sha256, entry.size);
+          if (queueCheck) await queueCheck;
+          return json(response, { updated: await checkQueueRuntime() === 'compatible' });
+        }
+        return json(response, { updated: false });
+      } catch (error) {
+        return json(response, { updated: false, unavailable: !['bridge-build','download-http-404'].includes(error.message) });
+      }
+    }
     if (route === 'compatibility/build' && request.method === 'GET') {
       return json(response, { changed: gameBuildChanged() });
     }
@@ -707,7 +794,7 @@ async function launch({ root = __dirname, args = process.argv.slice(2), updateNo
       response.writeHead(204).end();
       return;
     }
-    const browserError = /^diagnostics\/client-error(?:\/(language|rank|production|action-queue|statistics|ui|shop|quests|item-lookup|experience|xp-progress|combat|combat-model|combat-training|skill-training|preferences|choices)\.js\/(\d{1,6})(?:\/(\d{1,6}))?)?$/.exec(route);
+    const browserError = /^diagnostics\/client-error(?:\/(language|rank|production|action-queue|statistics|ui|shop|quests|item-lookup|experience|xp-progress|combat|combat-model|combat-training|skill-training|mastery|drop-chance|compatibility|preferences|choices)\.js\/(\d{1,6})(?:\/(\d{1,6}))?)?$/.exec(route);
     if (browserError && request.method === 'POST') {
       const details = new URLSearchParams(request.url.slice(pathname.length));
       if (loggedClientErrors++ < 20) log.record('browser_error', {
@@ -892,4 +979,4 @@ if (require.main === module) void boot(process.argv.slice(2)).catch(error => {
   console.error(error.message);
   process.exitCode = 1;
 });
-module.exports = { launch };
+module.exports = { launch, compareGameContent };

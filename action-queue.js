@@ -154,12 +154,24 @@ function queueForecast(steps, character, catalogue, targets, audit) {
     levels: { ...character.levels }, skillXp: { ...character.skillXp }, keep: [],
     equipped: { ...character.equipped }, skillToolbelt: { ...character.skillToolbelt } };
   let canProjectStock = Boolean(actor?.characterId);
-  return steps.map(({ key, minutes, goal, loadout, skipWhenStock }) => {
+  return steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask }) => {
     if (canProjectStock && skipWhenStock?.every(({ item, value }) => (actor.stock[item] ?? 0) >= value)) {
       return { seconds: 0, skipped: true, reason: '库存达标，跳过' };
     }
     const limit = minutes > 0 ? minutes * 60 : null;
     const target = targets.get(key);
+    // The bridge checks absolute goals before equipping anything. A skipped
+    // step must not change the inventory or equipment of the following step.
+    if (canProjectStock && target && goal && (
+      (goal.type === 'level' && actor.levels[target.skill] >= goal.value) ||
+      (goal.type === 'owned' && (actor.stock[goal.item] ?? 0) >= goal.value) ||
+      (goal.type === 'remaining' && (actor.stock[goal.item] ?? 0) <= goal.value))) {
+      return { seconds: 0, skipped: true, reason: '开始前已达标' };
+    }
+    if (!goal && masteryTask && target && actor?.characterId && !actor.unverified &&
+        actor.masteryTasks?.[target.skill]?.[masteryTask]?.complete === true) {
+      return { seconds: 0, skipped: true, reason: '开始前已达标' };
+    }
     const fallback = !goal && limit !== null ? { seconds: limit, uncertain: true } :
       { reason: !goal ? '无时限' : '暂无法估算' };
     if (canProjectStock && target && loadout?.length) {
@@ -210,99 +222,146 @@ function queueForecast(steps, character, catalogue, targets, audit) {
       return fallback;
     }
     const { action, skill } = target;
-    const stock = Math.round(actor.stock[goal?.item] ?? 0);
+    const projectedStock = actor.stock[goal?.item] ?? 0;
+    const stock = goal?.type === 'remaining' ? Math.ceil(projectedStock) : Math.floor(projectedStock);
     const xpGoal = goal?.type === 'level' && xpGoalProgress(actor.levels[skill], actor.skillXp[skill], goal.value);
-    const needed = goal?.type === 'owned' ? Math.max(0, goal.value - stock) : goal?.type === 'remaining' ?
+    let needed = goal?.type === 'owned' ? Math.max(0, goal.value - stock) : goal?.type === 'remaining' ?
       Math.max(0, stock - goal.value) : goal?.type === 'level' ? xpGoal?.remaining : goal?.value;
+    const initialNeeded = needed;
     if (needed === 0) return { seconds: 0, skipped: true, reason: '开始前已达标' };
-    const model = productionCycle(action, actor, catalogue);
-    if (!model?.durationForCycles) {
-      canProjectStock = false;
-      return fallback;
-    }
-    const { durationForCycles } = model;
-    let { stockCycles } = model;
-    let cycles;
-    if (goal) {
-      const material = materialGoal(goal.type) && model.inputs.find(input => !input.currency && input.id === goal.item);
-      const rate = goal.type === 'level' ? model.xpPerCycle :
-        goal.type === 'recipes' ? queueRecipeProgressPerCycle(target, model) :
-        materialGoal(goal.type) ? material?.quantity :
-        model.drops.filter(drop => !drop.target && drop.id === goal.item).reduce((sum, drop) => sum + drop.quantity, 0);
-      if (!Number.isFinite(needed) || !Number.isFinite(rate)) {
+    let elapsed = 0;
+    const budget = limit;
+    const maxPhases = 128 + (actor.skillToolbelt[skill]?.length ?? 0);
+    for (let phase = 0; phase < maxPhases; phase++) {
+      const timeLeft = budget == null ? null : Math.max(0, budget - elapsed);
+      const charges = (actor.skillToolbelt[skill] ?? []).flatMap(slot => {
+        const effect = catalogue.items?.[slot.id]?.skillCharges;
+        return effect && slot.quantity > 0 && effect.events.some(e => e.skill === skill) ? [{ slot, effect }] : [];
+      });
+      const boost = actor.bonfire?.seconds > 0 && catalogue.bonfires?.[actor.bonfire.id] &&
+        ['Woodcutting', 'Mining', 'Fishing', 'Thieving', 'Artisan', 'Firemaking'].includes(action.kind);
+      const skillPhaseModifiers = charges.flatMap(c => c.effect.modifiers);
+      if (boost) skillPhaseModifiers.push(...catalogue.bonfires[actor.bonfire.id]);
+      const model = productionCycle(action, { ...actor, skillPhaseModifiers }, catalogue, { includeRisky: true });
+      if (!model?.durationForCycles) {
         canProjectStock = false;
-        return { ...fallback, uncertain: true };
+        return fallback;
       }
-      if (!(rate > 0)) {
-        canProjectStock = false;
-        return { blocked: true, reason: '预计当前行动无法推进目标' };
-      }
-      const attempts = goal.type === 'level' ? model.planXp?.(needed)?.attempts ?? needed / rate : needed / rate;
-      cycles = Number.isFinite(attempts) ? Math.ceil(attempts - attempts * Number.EPSILON) : Infinity;
-      if (material?.qty > 0) {
-        const reachable = Math.floor(stock / material.qty) * material.qty >= needed;
-        if (reachable) {
-          // The last material batch is discrete even when preservation makes the average fractional.
-          const targetKey = 'item:' + goal.item;
-          stockCycles = Math.min(...[...model.inputStockCycles].map(([id, count]) =>
-            id === targetKey ? Math.max(count, cycles) : count));
+      const { durationForCycles } = model;
+      let { stockCycles } = model;
+      let cycles;
+      let rate;
+      if (goal) {
+        const material = materialGoal(goal.type) && model.inputs.find(input => !input.currency && input.id === goal.item);
+        rate = goal.type === 'level' ? model.xpPerCycle :
+          goal.type === 'recipes' ? queueRecipeProgressPerCycle(target, model) :
+          materialGoal(goal.type) ? material?.quantity :
+          model.drops.filter(drop => !drop.target && drop.id === goal.item).reduce((sum, drop) => sum + drop.quantity, 0);
+        if (!Number.isFinite(needed) || !Number.isFinite(rate)) {
+          canProjectStock = false;
+          return { ...fallback, uncertain: true };
         }
+        if (!(rate > 0)) {
+          canProjectStock = false;
+          return { blocked: true, reason: '预计当前行动无法推进目标' };
+        }
+        const attempts = goal.type === 'level' ? model.planXp?.(needed)?.attempts ?? needed / rate : needed / rate;
+        cycles = Number.isFinite(attempts) ? Math.ceil(attempts - attempts * Number.EPSILON) : Infinity;
+        if (material?.qty > 0) {
+          const reachable = Math.floor(stock / material.qty) * material.qty >= initialNeeded;
+          if (reachable) {
+            // The last material batch is discrete even when preservation makes the average fractional.
+            const targetKey = 'item:' + goal.item;
+            stockCycles = Math.min(...[...model.inputStockCycles].map(([id, count]) =>
+              id === targetKey ? Math.max(count, cycles) : count));
+          }
+        }
+      } else {
+        let lower = 0;
+        let upper = 1;
+        const fits = count => durationForCycles(count) <= timeLeft + timeLeft * Number.EPSILON * 4;
+        while (fits(upper) && upper < Number.MAX_SAFE_INTEGER / 2) upper *= 2;
+        while (upper - lower > 1) {
+          const middle = Math.floor((lower + upper) / 2);
+          if (fits(middle)) lower = middle;
+          else upper = middle;
+        }
+        cycles = lower;
       }
-    } else {
-      let lower = 0;
-      let upper = 1;
-      const fits = count => durationForCycles(count) <= limit + limit * Number.EPSILON * 4;
-      while (fits(upper) && upper < Number.MAX_SAFE_INTEGER / 2) upper *= 2;
-      while (upper - lower > 1) {
-        const middle = Math.floor((lower + upper) / 2);
-        if (fits(middle)) lower = middle;
-        else upper = middle;
+      const requested = cycles;
+      // Split at a completed action. A final partial charge still applies to that action.
+      for (const charge of charges) {
+        charge.rate = charge.effect.events.reduce((sum, e) => sum + chargeUsePerCycle(e, action, model), 0);
+        if (charge.rate > 0) cycles = Math.min(cycles, Math.ceil(charge.slot.quantity / charge.rate));
       }
-      cycles = lower;
-    }
-    const expected = Number.isFinite(cycles) ? durationForCycles(cycles) : Infinity;
-    if (cycles > stockCycles || !Number.isFinite(expected) || (goal && limit !== null && expected > limit + limit * Number.EPSILON * 4)) {
-      canProjectStock = false;
-      const stockBound = cycles > stockCycles ? durationForCycles(stockCycles) : Infinity;
-      const seconds = Math.min(stockBound, limit ?? Infinity);
-      const shortage = stockBound <= (limit ?? Infinity) && Number.isFinite(stockBound);
-      const missing = shortage ? model.inputs.filter(input =>
-        model.inputStockCycles.get((input.currency ? 'currency:' : 'item:') + input.id) < cycles).map(input => {
-        const balance = (input.currency ? actor.currencies : actor.stock)[input.id] ?? 0;
-        const needed = model.inputRequired(input.qty, Number.isFinite(cycles) ? cycles : 1);
-        const difference = needed - balance;
-        return { ...input, missing: Math.max(0, Math.ceil(difference - Math.max(needed, balance) * Number.EPSILON * 4)) };
-      }) : [];
-      if (audit && shortage) audit.shortageActor = actor;
-      return { seconds: Number.isFinite(seconds) ? seconds : undefined, blocked: shortage || Number.isFinite(expected), missing,
-        reason: shortage ? '预计材料不足' : limit !== null ? '预计到时仍未达标' : '暂无法估算' };
-    }
-    for (const input of model.inputs) {
-      const balances = input.currency ? actor.currencies : actor.stock;
-      balances[input.id] = Math.max(0, (balances[input.id] ?? 0) - input.quantity * cycles);
-    }
-    if (goal?.type === 'remaining') actor.stock[goal.item] = Math.min(actor.stock[goal.item], goal.value);
-    for (const drop of model.drops) {
-      if (!drop.target) actor.stock[drop.id] = (actor.stock[drop.id] ?? 0) + drop.quantity * cycles;
-    }
-    actor.currencies.GoldPieces = (actor.currencies.GoldPieces ?? 0) + model.direct * cycles;
-    const gained = model.xpForCycles(cycles);
-    if (gained > 0 && actor.levels[skill] <= XP_LEVEL_CAP) {
-      const progress = xpGoalProgress(actor.levels[skill], actor.skillXp[skill], actor.levels[skill]);
-      actor.skillXp[skill] = progress.xp + gained;
-      actor.levels[skill] = levelFor(actor.skillXp[skill]);
-    }
-    if (audit) {
-      audit.xp += gained || 0;
+      if (boost && model.seconds > 0) cycles = Math.min(cycles, Math.ceil(actor.bonfire.seconds / model.seconds));
+      if (model.xpPerCycle > 0 && actor.levels[skill] < XP_LEVEL_CAP && action.kind !== 'Hunting') {
+        const next = xpGoalProgress(actor.levels[skill], actor.skillXp[skill], actor.levels[skill] + 1);
+        const untilLevel = next && model.planXp?.(next.remaining)?.attempts;
+        if (untilLevel > 0) cycles = Math.min(cycles, untilLevel);
+      }
+      const expected = Number.isFinite(cycles) ? durationForCycles(cycles) : Infinity;
+      if (cycles > stockCycles || !Number.isFinite(expected) || (goal && timeLeft !== null && expected > timeLeft + timeLeft * Number.EPSILON * 4)) {
+        canProjectStock = false;
+        const stockBound = cycles > stockCycles ? durationForCycles(stockCycles) : Infinity;
+        const seconds = Math.min(stockBound, timeLeft ?? Infinity);
+        const shortage = stockBound <= (timeLeft ?? Infinity) && Number.isFinite(stockBound);
+        const missing = shortage ? model.inputs.filter(input =>
+          model.inputStockCycles.get((input.currency ? 'currency:' : 'item:') + input.id) < cycles).map(input => {
+          const balance = (input.currency ? actor.currencies : actor.stock)[input.id] ?? 0;
+          const needed = model.inputRequired(input.qty, Number.isFinite(cycles) ? cycles : 1);
+          const difference = needed - balance;
+          return { ...input, missing: Math.max(0, Math.ceil(difference - Math.max(needed, balance) * Number.EPSILON * 4)) };
+        }) : [];
+        if (audit && shortage) audit.shortageActor = actor;
+        return { seconds: Number.isFinite(seconds) ? elapsed + seconds : undefined, blocked: shortage || Number.isFinite(expected), missing,
+          reason: shortage ? '预计材料不足' : timeLeft !== null ? '预计到时仍未达标' : '暂无法估算' };
+      }
+      for (const input of model.inputs) {
+        const balances = input.currency ? actor.currencies : actor.stock;
+        balances[input.id] = Math.max(0, (balances[input.id] ?? 0) - input.quantity * cycles);
+      }
+      if (cycles === requested && goal?.type === 'remaining') actor.stock[goal.item] = Math.min(actor.stock[goal.item], goal.value);
       for (const drop of model.drops) {
-        if (!drop.target && drop.quantity * cycles > 0 && !character.stock?.[drop.id]) audit.newItems.add(drop.id);
+        if (!drop.target) actor.stock[drop.id] = (actor.stock[drop.id] ?? 0) + drop.quantity * cycles;
       }
-      audit.stock = actor.stock;
-      audit.gold = actor.currencies.GoldPieces;
+      actor.currencies.GoldPieces = (actor.currencies.GoldPieces ?? 0) + model.direct * cycles;
+      const gained = model.xpForCycles(cycles);
+      if (gained > 0 && actor.levels[skill] <= XP_LEVEL_CAP) {
+        const progress = xpGoalProgress(actor.levels[skill], actor.skillXp[skill], actor.levels[skill]);
+        actor.skillXp[skill] = progress.xp + gained;
+        actor.levels[skill] = levelFor(actor.skillXp[skill]);
+      }
+      if (audit) {
+        audit.xp += gained || 0;
+        for (const drop of model.drops) {
+          if (!drop.target && drop.quantity * cycles > 0 && !character.stock?.[drop.id]) audit.newItems.add(drop.id);
+        }
+        audit.stock = actor.stock;
+        audit.gold = actor.currencies.GoldPieces;
+      }
+      elapsed += expected;
+      if (actor.bonfire) actor.bonfire = { ...actor.bonfire, seconds: Math.max(0, actor.bonfire.seconds - expected) };
+      if (charges.length) {
+        actor.skillToolbelt[skill] = actor.skillToolbelt[skill].map(slot => {
+          const charge = charges.find(c => c.slot === slot);
+          if (!charge) return slot;
+          const quantity = slot.quantity - cycles * charge.rate;
+          return quantity > 1e-8 ? { ...slot, quantity } : null;
+        }).filter(Boolean);
+        actor.equipped[skill] = actor.skillToolbelt[skill].map(slot => slot.id);
+      }
+      if (cycles >= requested) {
+        if (!goal && actor.bonfire) actor.bonfire.seconds = Math.max(0, actor.bonfire.seconds - (budget - elapsed));
+        return { seconds: goal ? elapsed : budget };
+      }
+      if (goal) {
+        needed -= goal.type === 'level' ? gained : rate * cycles;
+        if (needed <= 1e-8) return { seconds: elapsed };
+      }
     }
-    const finiteBoost = actor.skillToolbelt[skill]?.some(row => catalogue.items[row.id]?.skillCharges);
-    return { seconds: goal ? expected : limit,
-      ...(finiteBoost && { uncertain: true, detail: '预计耗时未计入限次药水的加成' }) };
+    canProjectStock = false;
+    return { ...fallback, uncertain: true };
   });
 }
 
@@ -458,7 +517,7 @@ function queueUpgradeState(character) {
 }
 
 function queuePlanKey(steps) {
-  return JSON.stringify(steps.map(({ key, minutes, goal, loadout, skipWhenStock }) => [
+  return JSON.stringify(steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask }) => [masteryTask,
     key, minutes, goal ? [goal.type, goal.value, goal.item] : null,
     (loadout ?? []).map(({ slot, item }) => [slot, item]), skipWhenStock ?? []
   ]));
@@ -657,7 +716,7 @@ function queuePlannedRemaining(run, plan) {
   return Math.max(0, duration - elapsed);
 }
 
-function queueRunMessage({ state, step, remaining, current, target, goalType, estimatedRemaining, code, retries }, plannedSeconds) {
+function queueRunMessage({ state, step, remaining, current, target, goalType, estimatedRemaining, code, retries, stalled }, plannedSeconds) {
   const messages = {
     connecting: '正在启动并连接游戏。',
     reconnecting: '第 {step} 步暂未收到游戏回应，正在重连。',
@@ -699,6 +758,13 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
     completed: '队列已完成。',
     cancelled: '队列已取消。',
     restarting: '正在重启游戏…', 'game-restarted': '游戏已重启。',
+    'restart-multiple': '检测到多个游戏窗口。请保存并退出多余的游戏，再继续上一轮挂机。',
+    'restart-unverified': '无法确认正在运行的游戏来自当前安装。请手动保存并退出游戏，再继续上一轮挂机。',
+    'restart-unresponsive': '游戏窗口未响应，未强制关闭。请等待游戏恢复后再继续。',
+    'restart-conflict': '检测到存档冲突。请在游戏中核对本地与云端进度后再继续。',
+    'restart-save': '重启时游戏报告保存失败。请先确认存档已保存，再继续上一轮挂机。',
+    'restart-window': '游戏未接受关闭请求。请手动保存并退出游戏，再继续上一轮挂机。',
+    'restart-timeout': '等待游戏退出超时。请检查游戏内的确认提示，退出后继续上一轮挂机。',
     'restart-failed': '无法重启游戏。请在电脑上检查游戏窗口。',
     failed: '队列执行失败。',
     busy: '已经有队列正在运行。',
@@ -707,6 +773,7 @@ function queueRunMessage({ state, step, remaining, current, target, goalType, es
   };
   const messagesShown = [messages[state] && t(messages[state], { step })];
   if (state === 'reconnecting' && retries) messagesShown.push(t('已重试 {count} 次（{code}）', { count: retries, code }));
+  if (stalled) messagesShown.push(t('游戏计时已停滞超过 1 分钟，请检查游戏窗口。恢复计时后会自动继续。'));
   const hasGoal = Boolean(goalType || target != null);
   if (['running', 'paused'].includes(state) && remaining != null) {
     if (remaining >= 0) messagesShown.push(t(hasGoal ? '最长等待还剩 {time}' : '剩余 {time}', {
@@ -726,6 +793,8 @@ function queueRecoveryHint(status, { online = true, stale = false, wrongCharacte
   if (!online) return t('电脑当前离线，无法确认游戏是否仍在行动。电脑重新连接后可检查进度。');
   if (stale) return t('队列状态暂未确认。等待连接恢复后再操作。');
   const advice = {
+    'restart-timeout': '请检查是否有云存档冲突或保存提示。确认存档后正常退出游戏，再继续原队列。',
+    'bridge-unavailable': '先检查游戏是否仍在行动，再核对目标进度后继续，避免重复执行。',
     'resume-available': '检查存档和队列进度后，可从中断的步骤继续。',
     'game-closed': '请让工具重新打开游戏，再从中断的步骤继续。',
     'action-changed': '请检查游戏当前行动、仓库空间和原步骤的剩余材料。',
@@ -790,7 +859,11 @@ function showQueueRun() {
   const wrongCharacter = status.resumeCharacterId && status.resumeCharacterId !== profile?.characterId;
   if (!webMode) {
     const recovery = byId('queueRecovery');
-    recovery.textContent = queueRecoveryHint(status, { stale: queueStatusStale, wrongCharacter });
+    const hint = queueRecoveryHint(status, { stale: queueStatusStale, wrongCharacter });
+    const saved = status.resumeStep;
+    const plan = !queueStatusStale && !wrongCharacter && !queueBusy() && status.resumeId && saved &&
+      t('断点记录 · 第 {step}/{total} 步 · {goal}', { step: saved.number, total: saved.total, goal: queueGoalLabel(saved, true) });
+    recovery.textContent = [plan, hint].filter(Boolean).join(' · ');
     recovery.hidden = !recovery.textContent;
   }
   byId('queueResume').textContent = t(status.state === 'game-already-open' ? '重启游戏并继续队列' : '继续上一轮挂机');
@@ -1085,6 +1158,7 @@ function renderActionQueue() {
     edit.setAttribute('aria-label', t('修改第 {number} 步的结束条件', { number: index + 1 }));
     const condition = create('td', undefined, 'queue-step-goal');
     condition.append(edit);
+    if (step.masteryTask) condition.append(create('small', t('存档确认任务完成后提前结束'), 'queue-restriction muted'));
     if (step.skipWhenStock?.length) condition.append(create('small', t('库存跳过条件'), 'queue-restriction muted'));
     const duration = create('input');
     Object.assign(duration, { type: 'number', min: step.goal ? 0 : 1, max: maxQueueMinutes, step: 1,
@@ -1191,7 +1265,8 @@ function localizeQueueTargets(category = byId('queueCategory').value) {
 
 function localizeActionQueue(skill = byId('queueSkill').value, category = byId('queueCategory').value) {
   const select = byId('queueSkill');
-  const skills = [...new Set([...actionQueue.targets.values()].map(target => target.skill))];
+  const available = new Set([...actionQueue.targets.values()].map(target => target.skill));
+  const skills = [...new Set(['Combat', ...Object.keys(catalog.xpSkills), ...available])].filter(id => available.has(id));
   select.replaceChildren(...skills.map(id => new Option(queueSkillLabel(id), id)));
   if (skills.includes(skill)) select.value = skill;
   renderQueueLibrary();
@@ -1279,6 +1354,7 @@ function renderQueueReport(id) {
     const rate = (amount, duration) => Number.isFinite(amount) && duration > 0 ? decimals.format(amount * 3600 / duration) : '—';
     rows.push([name, Number.isFinite(expected) ? fullNumber(Math.round(expected)) : '—', fullNumber(Math.round(actual)),
       Number.isFinite(delta) ? (Math.round(delta) > 0 ? '+' : '') + fullNumber(Math.round(delta)) : '—',
+      !pending && Number.isFinite(delta) && expected ? decimals.format(100 * delta / Math.abs(expected)) + '%' : '—',
       rate(expected, seconds), pending ? '—' : rate(actual, observed)]);
   }
   const gold = actor => actor.currencies?.GoldPieces ?? 0;
@@ -1289,9 +1365,13 @@ function renderQueueReport(id) {
     const balance = before.stock[item] ?? 0;
     const actual = (after.stock[item] ?? 0) - balance;
     const expected = compared?.stock ? (compared.stock[item] ?? 0) - balance : undefined;
-    if (actual || Math.round(expected)) add(queueItemName(item), actual, expected);
+    if (actual || Math.round(expected)) {
+      const link = create('a', queueItemName(item));
+      link.href = itemLookupHash(item);
+      add(link, actual, expected);
+    }
   }
-  byId('queueReportRows').replaceChildren(comparisonTable(['项目', '预计变化', '存档变化', '偏差', '预估／小时', '实测／小时'], rows));
+  byId('queueReportRows').replaceChildren(comparisonTable(['项目', '预计变化', '存档变化', '偏差', '偏差率', '预估／小时', '实测／小时'], rows));
 }
 
 function renderQueueBatch() {
@@ -1412,7 +1492,8 @@ function initActionQueue(catalog) {
   }
   const readSteps = steps => Array.isArray(steps) ? steps.slice(0, maxQueueSteps).filter(step =>
     typeof step?.key === 'string' && (step.minutes === null || validQueueMinutes(step.minutes)))
-    .map(({ key, minutes, goal, loadout, skipWhenStock }) => ({
+    .map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask }) => ({
+      ...(typeof masteryTask === 'string' && /^[\w-]{1,120}$/.test(masteryTask) && { masteryTask }),
       key: actionQueue.targets.has(key) ? key : oldAgilityKeys.get(key) ?? key, minutes, ...(goal && { goal }),
       ...(skipWhenStock && validQueueStock(skipWhenStock) && { skipWhenStock }),
       ...(Array.isArray(loadout) && { loadout: loadout.slice(0, 32).filter(row =>

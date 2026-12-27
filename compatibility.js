@@ -26,11 +26,51 @@ function renderCompatibility() {
     unknown: '暂时无法确认运行文件。检查游戏是否安装完整，再点重新检测。',
     unavailable: '当前只可规划队列。执行需要支持的 Windows 游戏安装。'
   }[report?.queue] ?? (webMode ? '网页版可规划队列。实际执行取决于已绑定电脑的运行状态。' : '正在检查行动列队兼容性…');
+  const advice = {
+    'size-mismatch': '运行文件大小与支持的版本不同，请检查工具更新。',
+    'hash-mismatch': '运行文件大小匹配但内容不同，请核对游戏版本和模组。',
+    ENOENT: '缺少运行文件，请用 Steam 验证游戏完整性。',
+    EACCES: '读取被拒绝，请检查游戏目录权限。', EPERM: '读取被拒绝，请检查游戏目录权限。',
+    EBUSY: '文件正被占用，请等待更新完成再检测。', timeout: '读取超时，请稍后重新检测。',
+    'bridge-missing': '队列组件缺失，请重新解压完整工具包。',
+    'cached-data': '正在使用缓存，请检查游戏安装并重启计算器。',
+    'restart-required': '游戏已更新，请重启计算器后重新检测。'
+  }[report?.reason];
+  const counts = report?.counts;
+  const previous = report?.previousContent;
+  const summary = '物品 {items} · 行动 {actions} · 精通任务 {tasks}';
+  const content = [t(calculations)];
+  if (counts) content.push(t(summary, counts));
+  if (counts && previous) {
+    const changes = {};
+    for (const key of ['items', 'actions', 'tasks']) {
+      const delta = counts[key] - previous[key];
+      changes[key] = delta > 0 ? '+' + delta : String(delta);
+    }
+    content.push(t('与构建 {build} 相比', { build: previous.build }) + ' ' + t(summary, changes));
+  }
   byId('compatibilityRows').replaceChildren(...[
-    ['存档读取', save], ['收益计算', calculations], ['行动列队', queue]
+    ['存档读取', save], ['收益计算', content.join(' · ')], ['行动列队', advice ? t(advice) + ' (' + report.reason + ')' : queue]
   ].map(([title, description]) => {
     const row = create('div');
     row.append(create('dt', t(title)), create('dd', t(description), 'muted'));
+    if (title === '收益计算' && Array.isArray(previous?.changes) && previous.changes.length) {
+      const details = create('details');
+      details.append(create('summary', t('查看游戏数据变化')));
+      for (const { section, type, entries } of previous.changes) {
+        const group = create('details');
+        group.append(create('summary', t(section) + ' · ' + t(type) + ' (' + entries.length + ')'));
+        group.addEventListener('toggle', () => {
+          if (group.open && !group.querySelector('p')) {
+            const names = create('p', entries.join('、'));
+            names.style.overflowWrap = 'anywhere';
+            group.append(names);
+          }
+        });
+        details.append(group);
+      }
+      row.lastElementChild.append(details);
+    }
     return row;
   }));
 }
@@ -39,8 +79,29 @@ function initCompatibility() {
   const dialog = byId('compatibilityDialog');
   const refresh = byId('compatibilityRefresh');
   const open = byId('compatibilityOpen');
+  const update = create('button');
+  const notice = create('p', '', 'muted');
+  update.type = 'button';
+  update.hidden = notice.hidden = true;
+  refresh.after(update, notice);
+  update.addEventListener('click', async () => {
+    update.disabled = true;
+    notice.hidden = false;
+    notice.textContent = t('正在检查兼容清单…');
+    try {
+      const result = await get('compatibility/update', { method: 'POST', headers: { 'X-Calculator-Update': 'compatibility' },
+        signal: AbortSignal.timeout(75000) });
+      notice.textContent = t(result.updated ? '本次运行已应用兼容清单。' :
+        result.unavailable ? '兼容清单读取失败，请稍后重试。' : '暂无匹配的兼容清单。');
+      await check();
+    } catch { notice.textContent = t('兼容清单读取失败，请稍后重试。'); }
+    finally { update.disabled = false; }
+  });
   let changed = false;
   const renderButton = () => {
+    update.textContent = t('检查兼容清单');
+    update.hidden = webMode || changed || compatibilityReport?.queue !== 'incompatible' ||
+      compatibilityReport.checksumMismatch || compatibilityReport.source !== 'installed';
     open.textContent = t(changed ? '兼容性检查 · 游戏已更新' : '兼容性检查');
     open.toggleAttribute('data-game-updated', changed);
   };

@@ -330,7 +330,7 @@
         <p class="status muted"><span id="combatArea"></span></p>
         <p id="combatRecommendation" class="status muted" role="status"></p>
         <p id="combatRateStatus" class="status muted" role="status"></p>
-        <p class="muted">金币和掉落按普通怪物的基础战利品估算。</p>
+        <p class="muted">普通怪物收益计入已识别的金币和物品翻倍加成。</p>
       </section>
     <details id="slayerPanel" class="panel" hidden>
       <summary>屠杀预设</summary>
@@ -790,6 +790,10 @@
         <thead><tr><th><span class="sr-only">选择</span></th><th>精通任务名称</th><th class="number">点数</th><th class="number">进度</th><th>执行方案</th><th class="number">点数／小时</th><th><span class="sr-only">加入行动列队</span></th></tr></thead>
         <tbody id="masteryRows"></tbody>
       </table></div>
+      <details id="masteryGuide" hidden>
+        <summary></summary>
+        <ul></ul>
+      </details>
       <p class="status muted mastery-plan-note">每项任务按当前存档和仓库单独规划。缺少的材料会按连锁产线补齐，并多备约 5%。按数量估算的步骤多留 3% 余量。</p>
     </section>
   </div>

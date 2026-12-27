@@ -14,6 +14,8 @@ const MASTERY_SUPPLY_EXTRA = 2;
 const MASTERY_CANDIDATE_LIMIT = 16;
 
 const masteryKinds = {
+  ThievingPickpocketTargetType: 'timed', AgilityCourseStatistic: 'timed',
+  AgilityTechniqueLevel: 'timed', AstrologyEventStatistic: 'timed',
   WoodcuttingCutTree: 'gather', MiningMineRock: 'gather', FishingFishRecipe: 'gather',
   FiremakingBurnRecipe: 'make', CookRecipe: 'make', ArtisanCreateRecipe: 'make',
   ArtisanCreateRecipeGoalCategory: 'make', ArtisanCompleteStep: 'steps',
@@ -32,7 +34,7 @@ const masteryManualReasons = {
 
 function masterySkills() {
   const skills = actionQueue.status.skills ?? catalog?.queueSkills ?? [];
-  return Object.keys(catalog?.mastery ?? {}).filter(skill => skills.includes(skill));
+  return Object.keys(catalog?.xpSkills ?? catalog?.mastery ?? {}).filter(skill => catalog.mastery[skill] && skills.includes(skill));
 }
 
 function masteryLabel(id, skill) {
@@ -52,6 +54,22 @@ function masteryActionName(action) {
   return action.skill === 'Fishing' && area && area !== name ? area + ' · ' + name : name;
 }
 
+function masterySubject(task) {
+  const data = task.condition?.Data ?? {};
+  return (data.Course ?? data.Technique ?? data.Event ?? data.Constellation ?? '').split(':').pop();
+}
+
+function masteryMaximum(task) {
+  const data = task.condition?.Data;
+  return task.goal ? task.max : data?.NumTechniques ?? data?.Count ?? data?.Level ?? task.target?.value;
+}
+
+function masteryGoalKey(task) {
+  const subject = masterySubject(task);
+  if (subject && masteryKinds[task.kind] === 'timed') return JSON.stringify([task.kind, subject]);
+  return JSON.stringify([task.kind, task.target, subject]);
+}
+
 function masteryRemaining(task, state, character, skill) {
   const target = task.target ?? {};
   const progress = state?.progress ?? 0;
@@ -59,18 +77,38 @@ function masteryRemaining(task, state, character, skill) {
     const goal = xpGoalProgress(character.levels?.[skill], character.skillXp?.[skill], target.level);
     return { remaining: goal?.remaining ?? 0, current: character.levels?.[skill] ?? 0, max: target.level, xp: true };
   }
-  const max = task.goal ? task.max : target.value;
+  const max = masteryMaximum(task);
   return { remaining: Math.max(0, Math.ceil((max ?? 0) - progress)), current: progress, max };
 }
 
 function masteryDescription(task, skill) {
   const target = task.target ?? {};
-  const max = task.goal ? task.max : target.value;
+  const max = masteryMaximum(task);
   const count = fullNumber(max ?? 0);
   const recipe = target.recipe && masteryActionName(masteryRecipeAction(skill, target.recipe));
   const group = masteryLabel(target.goalCategory ?? target.subcategory ?? target.category, skill);
   const item = target.item && queueItemName(target.item);
+  const id = masterySubject(task);
+  const subject = () => gameName(catalog.statisticSubjects?.[id]) || masteryLabel(id);
   switch (task.kind) {
+    case 'ThievingPickpocketTargetType': {
+      const area = masteryCandidates(task, skill)[0];
+      const type = t({ NPC: '人物', Stall: '摊位', Chest: '宝箱', Heist: '盗窃行动' }[target.targetType]);
+      return t('{area} · {type} · 成功 {count} 次', { area: localizedName(area?.areaNames, area?.area || target.location), type, count });
+    }
+    case 'AgilityCourseStatistic': return t('完成 {name} {count} 次', { name: masteryActionName(masteryRecipeAction(skill, id)), count });
+    case 'AgilityTechniqueLevel': return t('{name}达到 {level} 级', { name: subject(), level: count });
+    case 'AgilityNumTechniquesLevel': return t('{count} 项技巧达到 {level} 级', { count, level: target.level });
+    case 'AstrologyEventStatistic': return t('观测 {name} {count} 次', { name: subject(), count });
+    case 'AstrologyMajorNodeUnlockCount':
+    case 'AstrologyMinorNodeUnlockCount':
+    case 'ValueStatistic': {
+      const major = (target.statistic || task.kind).includes('Major');
+      const name = id ? masteryActionName(masteryRecipeAction(skill, id)) : t('所有星座');
+      return t(major ? '{name} · 解锁 {count} 个主要节点' : '{name} · 解锁 {count} 个次要节点', { name, count });
+    }
+    case 'PetUnlocked': return t('获得宠物 {name}', { name: gameName(catalog.statisticSubjects?.[target.pet]) || target.pet });
+    case 'ToolbeltItemEquipped': return t('装备工具 {item}', { item });
     case 'WoodcuttingCutTree': return t('砍伐 {name} {count} 次', { name: recipe, count });
     case 'MiningMineRock': return t('开采 {name} {count} 次', { name: recipe, count });
     case 'FishingFishRecipe': return t('在 {name} 钓鱼 {count} 次', { name: recipe, count });
@@ -100,7 +138,13 @@ function masteryDescription(task, skill) {
 function masteryCandidates(task, skill) {
   const target = task.target ?? {};
   const actions = catalog.xpActions.filter(action => action.skill === skill && action.recipe);
+  const id = masterySubject(task);
   switch (task.kind) {
+    case 'ThievingPickpocketTargetType':
+      return actions.filter(a => a.category === target.location && a.recipeType === target.targetType);
+    case 'AgilityCourseStatistic': return actions.filter(a => a.course === id);
+    case 'AgilityTechniqueLevel': return actions.filter(a => a.techniqueXp > 0 && a.obstacleData?.some(o => o.technique === id));
+    case 'AstrologyEventStatistic': return actions.filter(a => [...a.events ?? [], ...a.observations ?? []].some(e => e.id === id));
     case 'WoodcuttingCutTree': case 'MiningMineRock': case 'FishingFishRecipe': case 'FiremakingBurnRecipe':
       return actions.filter(action => action.recipe === target.recipe);
     case 'CookRecipe':
@@ -138,11 +182,33 @@ function masterySplitMinutes(key, seconds, margin = MASTERY_MARGIN) {
 
 // The final queue step(s) for a task on one action, or null when the task can't be expressed. Estimated stops carry
 // a safety margin; pass margin 1 when only the exact materials are available, so the stop matches what they make.
-function masteryFinalSteps(task, skill, action, model, remaining, margin = MASTERY_MARGIN) {
+function masteryFinalSteps(task, skill, action, model, remaining, margin = MASTERY_MARGIN, character) {
   const key = action.id;
   const target = actionQueue.targets.get(key);
   const items = queueGoalItems('item', target);
   const kind = masteryKinds[task.kind];
+  if (kind === 'timed') {
+    const id = masterySubject(task);
+    let cycles = remaining;
+    if (task.kind === 'ThievingPickpocketTargetType') cycles /= model.thieving?.completion;
+    if (task.kind === 'AgilityTechniqueLevel') {
+      const goal = secondaryThreshold(task.target.level, 600, 3.25, 3.25, 6);
+      cycles = (goal - character.xpSkillState?.Agility?.[id]) / (model.agility?.techniqueHits[id] * action.techniqueXp);
+    }
+    if (task.kind === 'AstrologyEventStatistic') {
+      const stat = actionModifiers(action, character, catalog);
+      const events = [...action.events ?? [], ...action.observations ?? []];
+      const chance = events.filter(e => e.id === id && meetsRequirements(e.requirements, character))
+        .reduce((sum, e) => sum + (e.item ? probability(e.chance * (1 + stat('PercentEventChance', undefined, id)) +
+          stat('FlatEventChance', undefined, id)) : e.chance), 0);
+      cycles /= chance;
+    }
+    if (!Number.isFinite(cycles) || cycles <= 0) return null;
+    const steps = masterySplitMinutes(key, model.durationForCycles(Math.ceil(cycles)), margin);
+    if (!steps) return null;
+    const seconds = steps.reduce((sum, step) => sum + step.minutes * 60, 0);
+    return { attempts: Math.ceil(seconds / model.seconds), steps, seconds };
+  }
   const drop = id => model.drops.filter(row => row.id === id).reduce((sum, row) => sum + row.quantity, 0);
   const success = model.successfulCycles?.(1) > 0 ? model.successfulCycles(1) : 1;
   const mainDrop = () => model.drops.filter(row => items.includes(row.id) && row.quantity > 0 &&
@@ -193,7 +259,8 @@ function masteryFinalSteps(task, skill, action, model, remaining, margin = MASTE
     const value = model.drops.reduce((sum, row) => sum + row.quantity * (catalog.items[row.id]?.price ?? 0), 0);
     if (!(value > 0)) return null;
     const attempts = Math.ceil(remaining / value);
-    return { attempts, steps: estimated(attempts) };
+    return { attempts, steps: skill === 'Thieving' ?
+      masterySplitMinutes(key, model.durationForCycles(attempts), margin) : estimated(attempts) };
   }
   return null;
 }
@@ -223,6 +290,30 @@ function compareMasteryOptions(a, b) {
   return (b.profitPerHour ?? -Infinity) - (a.profitPerHour ?? -Infinity) || a.seconds - b.seconds;
 }
 
+function masteryGuidance(task, skill, character) {
+  if (task.kind === 'AgilityNumTechniquesLevel') {
+    const names = catalog.xpSkillData.agilityTechniques.filter(row =>
+      agilityTechniqueLevel(character.xpSkillState?.Agility?.[row.id] ?? 0, row.cap) < task.target.level)
+      .map(row => gameName(catalog.statisticSubjects[row.id]) || row.id);
+    return t('仍需训练：{names}', { names: names.join(' · ') });
+  }
+  if (skill !== 'Astrology') return;
+  if (task.kind === 'ValueStatistic') return t('在游戏中解锁节点，各星座累计计算');
+  if (!['AstrologyMajorNodeUnlockCount', 'AstrologyMinorNodeUnlockCount'].includes(task.kind)) return;
+  const action = masteryRecipeAction(skill, masterySubject(task));
+  if (!action) return;
+  const access = queueAccess(actionQueue.targets.get(action.id), character);
+  if (access.state !== 'unlocked') return access.description;
+  const minor = action.minorNodes.filter(id => character.astrologyNodes?.includes(id)).length;
+  const knowledge = character.astrologyKnowledge?.[action.recipe];
+  const needed = task.kind === 'AstrologyMajorNodeUnlockCount' ? masteryMaximum(task) * action.nodesPerMajor : masteryMaximum(task);
+  const next = action.nodeCosts?.[minor];
+  return [t('次要节点 {current} / {goal}', { current: minor, goal: needed }),
+    minor < needed && next && Number.isFinite(knowledge) &&
+      t('知识 {current} · 下一节点 {next}', { current: fullNumber(Math.floor(knowledge)), next: fullNumber(next) }),
+    t('请在游戏中解锁节点')].filter(Boolean).join(' · ');
+}
+
 // Plan one task from the given character state. Returns the best plan, or the reason it can't be automated.
 function planMasteryTask(task, skill, state, character, models = new Map()) {
   const amount = masteryRemaining(task, state, character, skill);
@@ -230,14 +321,17 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
   const measurable = task.kind === 'Level' || amount.max > 0;
   if (state?.complete || (measurable && !(amount.remaining > 0))) return { status: 'complete', amount };
   if (!masteryKinds[task.kind]) {
+    const guidance = masteryGuidance(task, skill, character);
+    if (guidance) return { status: 'manual', amount, guided: true, reason: guidance };
     return { status: 'manual', amount, reason: t(masteryManualReasons[task.kind] ?? '队列无法执行这类任务') };
   }
   const skills = actionQueue.status.skills ?? catalog.queueSkills;
   const modelFor = action => {
-    if (!models.has(action.id)) models.set(action.id, productionCycle(action, character, catalog) ?? null);
+    if (!models.has(action.id)) models.set(action.id, productionCycle(action, character, catalog, { includeRisky: true }) ?? null);
     return models.get(action.id);
   };
   let locked;
+  let exceedsLimit = false;
   const options = [];
   for (const action of masteryCandidates(task, skill)) {
     const target = actionQueue.targets.get(action.id);
@@ -249,11 +343,15 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
     }
     const model = modelFor(action);
     if (!model || !(model.seconds > 0)) continue;
-    const final = masteryFinalSteps(task, skill, action, model, amount.remaining);
-    if (!final?.steps?.length) continue;
-    options.push({ action, model, ...final, seconds: model.durationForCycles(final.attempts) });
+    const final = masteryFinalSteps(task, skill, action, model, amount.remaining, MASTERY_MARGIN, character);
+    if (!final?.steps?.length) {
+      if (final?.attempts > 0 && model.durationForCycles(final.attempts) * MASTERY_MARGIN > maxQueueSteps * maxQueueMinutes * 60) exceedsLimit = true;
+      continue;
+    }
+    options.push({ action, model, ...final, seconds: final.seconds ?? model.durationForCycles(final.attempts) });
   }
   if (!options.length) {
+    if (exceedsLimit) return { status: 'manual', amount, guided: true, reason: t('预计超过队列步数上限，请先分段训练或提高效率') };
     return { status: locked ? 'locked' : 'manual', amount, reason: locked ?? t('没有可执行此任务的行动') };
   }
   const byProfit = masteryProfitOrder(options, task, character);
@@ -293,7 +391,7 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
     if (materials.missing.length) {
       // Without the margin, stop at the task's own expected output rather than the margin-inflated estimate, and
       // supply what reaching that stop takes: rounding it up to a whole item can need a little more than the task.
-      finalSteps = masteryFinalSteps(task, skill, option.action, model, amount.remaining, 1)?.steps ?? option.steps;
+      finalSteps = masteryFinalSteps(task, skill, option.action, model, amount.remaining, 1, character)?.steps ?? option.steps;
       const stop = finalSteps.at(-1)?.goal;
       const perAttempt = stop?.type === 'item' ?
         model.drops.filter(row => row.id === stop.item).reduce((sum, row) => sum + row.quantity, 0) : 0;
@@ -306,12 +404,19 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
       if (!shortage || seconds < shortage.seconds) shortage = { ...option, seconds, missing };
       continue;
     }
+    if (masteryKinds[task.kind] === 'timed' && task.id) {
+      finalSteps = finalSteps.map(step => ({ ...step, masteryTask: task.id }));
+    }
     const steps = [...(materials.steps.length ? productionQueueSteps(materials) : []), ...finalSteps];
     if (!steps.length || !steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill))) continue;
     const candidate = { ...option, seconds, steps, materials, shopping };
     if (!best || compareMasteryOptions(candidate, best) < 0) best = candidate;
   }
-  if (best) return { status: 'ready', amount, ...best };
+  if (best) {
+    const reason = [best.model.risky && t('有受伤风险，请检查生命值和食物'),
+      best.steps.at(-1).minutes > 0 && t('按时长估算，结束后请核对进度')].filter(Boolean).join(' · ');
+    return { status: 'ready', amount, ...best, reason };
+  }
   if (shortage) return { status: 'materials', amount, ...shortage, reason: t('缺少材料：{items}', { items: shortage.missing.join(' · ') }) };
   return { status: 'manual', amount, reason: t('没有可执行此任务的行动') };
 }
@@ -414,9 +519,16 @@ function planMasteryBatch(skill, chosen) {
   const queued = new Map();
   for (const row of chosen) {
     const { task } = row;
-    const shared = task.kind + '|' + JSON.stringify(task.target);
+    if (task.kind === 'AgilityTechniqueLevel') {
+      const xp = character.xpSkillState?.Agility?.[masterySubject(task)] ?? 0;
+      if (agilityTechniqueLevel(xp) >= task.target.level) {
+        covered.push(row);
+        continue;
+      }
+    }
+    const shared = masteryGoalKey(task);
     let state = progress[task.id];
-    if (task.kind !== 'Level' && queued.has(shared)) state = { ...state, progress: (state?.progress ?? 0) + queued.get(shared) };
+    if (!['Level', 'AgilityTechniqueLevel'].includes(task.kind) && queued.has(shared)) state = { ...state, progress: (state?.progress ?? 0) + queued.get(shared) };
     const plan = planMasteryTask(task, skill, state, character, models);
     if (plan.status === 'complete') {
       covered.push(row);
@@ -431,6 +543,12 @@ function planMasteryBatch(skill, chosen) {
     preparation += plan.materials?.steps.reduce((sum, step) => sum + (step.seconds ?? 0), 0) ?? 0;
     covered.push(row);
     spendMasteryPlan(character, plan);
+    if (task.kind === 'AgilityTechniqueLevel') {
+      const xp = secondaryThreshold(task.target.level, 600, 3.25, 3.25, 6);
+      character.xpSkillState = { ...character.xpSkillState, Agility: {
+        ...character.xpSkillState.Agility, [masterySubject(task)]: xp
+      } };
+    }
     queued.set(shared, (queued.get(shared) ?? 0) + plan.amount.remaining);
   }
   return { steps, skipped, covered, seconds, preparation, points: covered.reduce((sum, row) => sum + row.task.points, 0) };
@@ -460,7 +578,7 @@ function chooseMasteryForRank(skill, need) {
     const ladders = new Map();
     for (const row of ready) {
       if (excluded.has(row.task.id)) continue;
-      const key = row.task.kind === 'Level' ? 'Level' : row.task.kind + '|' + JSON.stringify(row.task.target);
+      const key = row.task.kind === 'Level' ? 'Level' : masteryGoalKey(row.task);
       if (!ladders.has(key)) ladders.set(key, []);
       ladders.get(key).push(row);
     }
@@ -568,6 +686,8 @@ function addSelectedMasteryTasks(replace) {
   const bounds = t(replace ? '将替换当前队列（{before} 步 → {after} 步）' :
     '将追加到当前队列（{before} 步 → {after} 步）', { before, after });
   const preview = [bounds, t('包含 {count} 个计划步骤', { count: steps.length })];
+  if (covered.some(row => row.plan.model?.risky)) preview.push(t('有受伤风险，请检查生命值和食物'));
+  if (covered.some(row => row.plan.steps.at(-1).minutes > 0)) preview.push(t('按时长估算，结束后请核对进度'));
   if (forecast.some(row => row.blocked)) preview.push(t('开工检查发现可能中断的步骤，入队后请核对。'));
   const invalid = !steps.every(validQueueStep);
   if (invalid) preview.push(t('这套方案含需手动执行的步骤。'));
@@ -617,7 +737,6 @@ function renderMasterySkills() {
     const name = skillName(skill, catalog.xpSkills);
     return new Option(open == null ? name : t('{skill}（{count} 项未完成）', { skill: name, count: fullNumber(open) }), skill);
   });
-  options.sort((a, b) => a.textContent.localeCompare(b.textContent, uiLocale()));
   select.replaceChildren(...options);
   select.value = skills.includes(current) ? current : skills[0] ?? '';
 }
@@ -660,7 +779,7 @@ function renderMasterySharedActions(rows) {
     tasks.append(...group.map(row => {
       const remaining = row.plan.amount.remaining;
       const kind = masteryKinds[row.task.kind];
-      const unit = kind === 'item' ? '还需获得 {count} 件' :
+      const unit = row.task.kind === 'AgilityTechniqueLevel' ? '还差 {count} 级' : kind === 'item' ? '还需获得 {count} 件' :
         kind === 'value' ? '还需获得价值 {count} GP 的产物' :
           kind === 'level' ? '还差 {count} XP' : '还需计数 {count} 次';
       return create('li', row.text + ' · ' + t(unit, { count: fullNumber(remaining) }));
@@ -703,6 +822,15 @@ function renderMastery() {
   });
   byId('masteryRankSummary').textContent = renderMasteryRanks(skill, ready.length);
   for (const id of [...masteryView.selected]) if (!all.some(row => row.task.id === id && row.plan.status === 'ready')) masteryView.selected.delete(id);
+  const guide = byId('masteryGuide');
+  const difficulty = byId('masteryDifficulty').value;
+  const guided = open.filter(row => row.plan.guided && (!difficulty || row.task.tier === difficulty));
+  guide.hidden = !guided.length || byId('masteryShowManual').checked;
+  if (!guide.hidden) {
+    guide.querySelector('summary').textContent = t('手动任务指引（{count} 项）', { count: guided.length });
+    guide.querySelector('ul').replaceChildren(...guided.map(({ text, plan }) =>
+      create('li', text + ' (' + plan.amount.current + ' / ' + plan.amount.max + ') · ' + plan.reason)));
+  }
   table.hidden = !rows.length;
   byId('masteryEmpty').hidden = !!rows.length;
   byId('masteryActions').hidden = !ready.length && !masteryView.selected.size;

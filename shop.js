@@ -707,7 +707,10 @@ function renderShopResource(resource, expanded, showPurchased, showPending) {
     gameName(items[resource.id]) ?? t('未知物品');
   const resourceName = create('span', undefined, 'resource-name shop-purchase-row');
   if (showPending && resource.total > 0) resourceName.append(shoppingCheckbox('resource', detail.dataset.resource, nameLabel));
-  resourceName.append(create('span', nameLabel + ' · ' + t('{count} 项', { count: resource.uses.length })));
+  const caption = create('span');
+  caption.append(resource.type === 'item' ? lookupItemLink(resource.id, nameLabel) : nameLabel,
+    ' · ' + t('{count} 项', { count: resource.uses.length }));
+  resourceName.append(caption);
   columns.append(
     resourceName,
     create('span', value(resource.spent), 'number spent-col'),

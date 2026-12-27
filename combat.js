@@ -80,9 +80,16 @@ function estimateCombat(target, items, options) {
     stage = next ?? stage;
   }
   const kills = completedCombatCount(killProgress);
-  const direct = target.gold * kills;
-  const drops = target.drops.map(({ id, perKill }) => {
-    const quantity = options.collect ? perKill * kills : 0;
+  // Only a completed kill grants loot. Attribute it to the phase in which it finished.
+  const bonus = { ItemDoublingChance: 0, CurrencyDoublingChance: 0, BuriableDoublingChance: 0 };
+  for (const phase of phases) {
+    if (!phase.attributes?.loot || phase.encounters) continue;
+    const count = completedCombatCount(phase.progress + phase.hours * phase.killsPerHour) - completedCombatCount(phase.progress);
+    for (const key of Object.keys(bonus)) bonus[key] += count * (phase.attributes.loot[key] ?? 0);
+  }
+  const direct = target.gold * (kills + bonus.CurrencyDoublingChance);
+  const drops = target.drops.map(({ id, perKill, buriable }) => {
+    const quantity = options.collect ? perKill * (kills + (buriable ? bonus.BuriableDoublingChance : bonus.ItemDoublingChance)) : 0;
     const price = items[id]?.price ?? 0;
     const sold = options.collect && options.sell && !options.keep.has(id);
     return { id, quantity, price, sold, value: sold ? quantity * price : 0 };
@@ -1952,7 +1959,9 @@ function renderCombatRewards(estimate, locked, collect, dungeon = false, supplie
     const cell = create('td');
     cell.append(sale);
     if (locked.has(drop.id)) cell.append(create('small', t('仓库已锁定')));
-    row.append(create('td', itemName), create('td', decimals.format(drop.quantity), 'number'),
+    const itemCell = create('td');
+    itemCell.append(lookupItemLink(drop.id, itemName));
+    row.append(itemCell, create('td', decimals.format(drop.quantity), 'number'),
       create('td', fullNumber(drop.price), 'number'), cell, create('td', fullNumber(drop.value), 'number'));
     return row;
   }));

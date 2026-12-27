@@ -87,6 +87,32 @@ test('a queue blocked by an independently opened game can resume after an explic
   assert.deepEqual(calls, ['restart', 'start', 'inspect']);
 });
 
+test('a blocked game restart preserves the exact checkpoint and allows a manual retry', async () => {
+  for (const reason of ['restart-timeout', 'restart-unverified', 'restart-window', 'restart-multiple', 'unexpected']) {
+    let opened = true;
+    const calls = [];
+    const runner = createActionRunner({
+      async connect() { if (opened) throw new Error('game-already-open'); },
+      async restart() { throw new Error(reason); },
+      async send(operation) { calls.push(operation); return operation === 'start' ? 'started' : 'completed'; }
+    }, targets, { wait: async () => {} });
+    runner.start(steps.slice(0, 1), 'Player', false);
+    await turn();
+    const { resumeId } = runner.status();
+    runner.resume(resumeId, undefined, true);
+    assert.equal(runner.status().state, 'restarting');
+    await turn();
+    assert.equal(runner.status().state, reason === 'unexpected' ? 'restart-failed' : reason);
+    assert.equal(runner.status().resumeId, resumeId);
+    assert.deepEqual(calls, []);
+    opened = false;
+    runner.resume(resumeId);
+    await turn();
+    assert.equal(runner.status().state, 'completed');
+    assert.deepEqual(calls, ['start', 'inspect']);
+  }
+});
+
 test('a stopped queue can be resumed after restarting the tool and uses the current save', async () => {
   const characterId = '1'.repeat(32);
   let disk;
@@ -116,6 +142,8 @@ test('a stopped queue can be resumed after restarting the tool and uses the curr
     return 'started';
   } }, targets, { ...options, wait: async () => {} });
   assert.equal(second.status().state, 'resume-available');
+  assert.equal(second.status(true).resumeStep.minutes, 5);
+  assert.equal(second.status(true).resumeStep.number, 1);
   assert.throws(() => second.resume(second.status().resumeId, '2'.repeat(32)), /character-mismatch/);
   second.resume(second.status().resumeId, characterId);
   await turn();
@@ -554,4 +582,45 @@ test('resume checks live stock again and retains the earlier interruption in his
   await turn();
   assert.equal(runner.status().state, 'completed');
   assert.deepEqual(runner.status().history.map(row => row.reason), ['materials', 'skipped-stock']);
+});
+test('persistent bridge errors leave a resumable checkpoint after bounded retries', async () => {
+  let starts = 0;
+  const runner = createActionRunner({ connect: async () => {}, connected: () => true,
+    async send(op) {
+      if (op === 'stop') return 'stopped';
+      starts++;
+      throw new Error('bridge-unavailable');
+    } }, targets, { wait: async () => {}, now: () => 0 });
+  runner.start(steps.slice(0, 1), 'Player', false);
+  await turn();
+  assert.equal(starts, 15);
+  assert.ok(runner.status().resumeId);
+  assert.equal(runner.active(), false);
+});
+
+test('frozen timer warns once and clears after a game tick', async () => {
+  let time = 0;
+  const events = [];
+  const replies = ['started','running:600000@0','running:600000@0','running:599000@1000','completed'];
+  const runner = createActionRunner({ connect: async () => {}, send: async () => replies.shift() },
+    targets, { wait: async () => { time += 61000; }, now: () => time, report: event => events.push(event) });
+  runner.start(steps.slice(0,1), 'Player', false);
+  await turn();
+  assert.deepEqual(events.filter(event => event.startsWith('queue_clock')), ['queue_clock_stalled','queue_clock_resumed']);
+});
+
+test('verified mastery completion stops only its own lease and skips later timed segments', async () => {
+  let time = 0;
+  const calls = [];
+  const runner = createActionRunner({ connect: async () => {}, async send(op, args) {
+    calls.push([op,args.lease]);
+    return op === 'start' ? 'started' : op === 'stop' ? 'stopped' : 'running:580000';
+  } }, targets, { wait: async () => { time += 20000; if (time > 60000) throw new Error('timeout'); },
+    now: () => time, masteryComplete: (id,skill,task) => id === 'a'.repeat(32) && skill === 'Fishing' && task === 'FishTask1' && time >= 15000 });
+  const step = {...steps[1], masteryTask:'FishTask1'};
+  runner.start([step,step], 'Player', false, 'a'.repeat(32));
+  await turn();
+  assert.deepEqual(calls.map(entry => entry[0]), ['start','inspect','stop']);
+  assert.equal(calls[0][1], calls[2][1]);
+  assert.equal(runner.status().state, 'completed');
 });

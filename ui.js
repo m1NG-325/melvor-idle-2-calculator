@@ -39,13 +39,19 @@ function reportBrowserError(event) {
   const script = location?.[1];
   const name = (event.error ?? event.reason)?.name;
   const kind = ['TypeError', 'ReferenceError', 'RangeError', 'SyntaxError', 'AbortError'].includes(name) ? name : 'Error';
-  const source = ['language.js', 'rank.js', 'production.js', 'action-queue.js', 'statistics.js', 'ui.js', 'shop.js', 'quests.js', 'item-lookup.js', 'experience.js', 'xp-progress.js', 'combat.js', 'combat-model.js', 'combat-training.js', 'skill-training.js', 'preferences.js', 'choices.js'].includes(script)
+  const source = ['language.js', 'rank.js', 'production.js', 'action-queue.js', 'statistics.js', 'ui.js', 'shop.js', 'quests.js', 'item-lookup.js', 'experience.js', 'xp-progress.js', 'combat.js', 'combat-model.js', 'combat-training.js', 'skill-training.js', 'mastery.js', 'drop-chance.js', 'compatibility.js', 'preferences.js', 'choices.js'].includes(script)
     ? '/' + script + '/' + (event.lineno || 0) + '/' + (event.colno || 0) : '';
   fetch('diagnostics/client-error' + source + '?kind=' + kind + '&stage=' +
     (event.type === 'unhandledrejection' ? 'promise' : 'script'), { method: 'POST', keepalive: true }).catch(() => {});
 }
 window.addEventListener('error', reportBrowserError);
 window.addEventListener('unhandledrejection', reportBrowserError);
+
+function lookupItemLink(id, name) {
+  const link = create('a', name, 'item-lookup-result-link');
+  link.href = itemLookupHash(id);
+  return link;
+}
 
 function create(tag, content, className) {
   const element = document.createElement(tag);
@@ -59,7 +65,46 @@ function applyIdleDuration(input, value) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+function parseDurationMinutes(text) {
+  const value = text.toLowerCase().replace(/\s+/g, '');
+  let minutes = 0, offset = 0;
+  for (const match of value.matchAll(/(\d+(?:\.\d+)?)(天|小时|分钟|分|d|h|m)/g)) {
+    if (match.index !== offset) return NaN;
+    minutes += Number(match[1]) * ({ 天: 1440, d: 1440, 小时: 60, h: 60, 分钟: 1, 分: 1, m: 1 })[match[2]];
+    offset += match[0].length;
+  }
+  return offset && offset === value.length ? minutes : NaN;
+}
+
 function initIdleDurations() {
+  const selector = 'input[data-idle-duration], #queueMinutes, #queueEditMinutes, .queue-duration input, #dropChanceHours';
+  function shortcut(event) {
+    const input = event.target;
+    if (!input.matches?.(selector) || input.disabled || input.readOnly || input.type !== 'number') return;
+    if (event.type === 'focusin') {
+      input.title = t('双击输入时长，例如 1h30m');
+      return;
+    }
+    const typed = event.type === 'keydown';
+    if (typed && (event.ctrlKey || event.metaKey || event.altKey || !/^[dhm]$/i.test(event.key))) return;
+    const paste = event.clipboardData?.getData('text');
+    if (paste != null && !/[dhm天时分]/i.test(paste)) return;
+    event.preventDefault();
+    const hours = input.matches('[data-idle-duration], #dropChanceHours');
+    const text = paste ?? window.prompt(t('输入时长，例如 1h30m 或 90分钟'), input.value + (typed ? event.key : hours ? 'h' : 'm'));
+    if (text == null) return;
+    const value = parseDurationMinutes(text) / (hours ? 60 : 1);
+    const probe = input.cloneNode();
+    probe.value = String(value);
+    if (!Number.isFinite(value) || !probe.validity.valid) {
+      window.alert(t('时长格式错误或超出范围'));
+      return;
+    }
+    input.value = probe.value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  for (const name of ['focusin', 'paste', 'keydown', 'dblclick']) document.addEventListener(name, shortcut);
   for (const input of document.querySelectorAll('[data-idle-duration]')) {
     const label = input.parentElement;
     const field = create('div', undefined, 'idle-duration-field');
@@ -114,13 +159,23 @@ function configureProfile(data, automatic = false) {
   queuePreferences();
 }
 
+const deferredProfilePages = new Set();
 function renderProfile(keepCount = false, automatic = false) {
   const previousErrors = new Set(profileRenderErrors);
   profileRenderErrors.clear();
   const sections = {
     settings: () => renderProfileSettings(automatic),
-    idle: () => calculate(keepCount),
-    shop: () => updateShop(profile),
+    idle: () => { if (!automatic || !byId('rankPage').hidden) calculate(keepCount); },
+    shop: () => {
+      if (automatic && byId('shopPage').hidden && shopView) {
+        shopView.character = profile;
+        shopView.analysisGroups = undefined;
+        deferredProfilePages.add('shop');
+      } else {
+        deferredProfilePages.delete('shop');
+        updateShop(profile);
+      }
+    },
     experience: () => updateExperience(profile, automatic),
     combat: () => updateCombat(profile),
     production: renderProduction,
@@ -960,11 +1015,16 @@ async function init() {
     history.replaceState(null, '', preferences.page);
   }
   initTheme();
+  const pagePositions = new Map();
+  let displayedPage;
   function showPage() {
     const requested = { '#shop': 'shop', '#quests': 'quests', '#mastery': 'mastery', '#experience': 'xp', '#combat': 'combat', '#production': 'production',
       '#statistics': 'statistics', '#action-queue': 'queue', '#item-lookup': 'itemLookup', '#drop-chance': 'dropChance',
       '#feedback-credits': 'feedbackCredits' }[location.hash.split('/')[0]] ?? 'rank';
     const page = requested === 'feedbackCredits' && !feedbackCredits ? 'rank' : requested;
+    const switching = displayedPage && displayedPage !== page;
+    if (switching) pagePositions.set(displayedPage, window.scrollY);
+    displayedPage = page;
     const wasShop = !byId('shopPage').hidden;
     showExperienceSection();
     for (const key of ['rank', 'xp', 'shop', 'combat', 'quests', 'mastery', 'production', 'statistics', 'queue', 'itemLookup', 'dropChance', 'feedbackCredits']) {
@@ -980,6 +1040,7 @@ async function init() {
     byId('mobilePagesOpen').classList.toggle('current', !['rank', 'queue', 'combat'].includes(page));
     const section = byId(page + 'Link')?.closest('.nav-section');
     if (section) section.open = true;
+    if (page === 'shop' && deferredProfilePages.delete('shop')) updateShop(profile);
     if (page === 'xp' && experienceSection === 'combat') updateCombatTraining();
     if (page === 'xp' && experienceSection === 'skills') renderExperience();
     if (wasShop !== (page === 'shop') && byId('upgradeAnalysis').open) refreshUpgradeActions();
@@ -994,6 +1055,7 @@ async function init() {
     combatView?.resetSlayer?.();
     if (combatView) renderCombatGear();
     if (page === 'mastery') renderMastery();
+    if (switching) window.scrollTo(0, location.hash.includes('/') ? 0 : pagePositions.get(page) ?? 0);
   }
   for (const [id, section] of [['xpSkillsButton', 'skills'], ['xpCombatButton', 'combat']]) {
     byId(id).addEventListener('click', () => {
@@ -1116,6 +1178,33 @@ async function init() {
     const filter = byId('filter');
     for (const [id, name] of Object.entries(catalog.skills)) filter.append(new Option(name, id));
     restorePreferences();
+    // Remember browsing only within this tab. Never copy search history to a synced account.
+    const browseKey = 'calculator-browse-' + catalog.build;
+    const browseFields = ['itemLookupSearch', 'dropChanceSearch', 'dropChanceSourceType', 'dropUnlocked'];
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(browseKey));
+      if (saved && performance.getEntriesByType('navigation')[0]?.type === 'reload') {
+        for (const id of browseFields) {
+          const input = byId(id);
+          if (input.type === 'checkbox') input.checked = saved[id] === true;
+          else if (typeof saved[id] === 'string' && (!input.options || [...input.options].some(o => o.value === saved[id]))) {
+            input.value = saved[id].slice(0, 256);
+          }
+        }
+        if (Number.isSafeInteger(saved.item) && saved.item >= 0) restoredItemOffset = saved.item;
+        if (Number.isSafeInteger(saved.drop) && saved.drop >= 0) restoredDropOffset = saved.drop;
+      }
+    } catch { /* Browser storage can be disabled. */ }
+    window.addEventListener('pagehide', () => {
+      try {
+        const saved = { item: itemLookupOffset, drop: dropPage * dropPageSize };
+        for (const id of browseFields) {
+          const input = byId(id);
+          saved[id] = input.type === 'checkbox' ? input.checked : input.value;
+        }
+        sessionStorage.setItem(browseKey, JSON.stringify(saved));
+      } catch { /* Browsing state is optional. */ }
+    });
     profile ??= manualProfile();
     initActionQueue(catalog);
     initQueueSharing();

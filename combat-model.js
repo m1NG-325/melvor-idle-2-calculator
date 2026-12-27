@@ -190,6 +190,7 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
   const effectMods = new Map();
   const foodBonuses = [];
   const supplyBonuses = [];
+  const loot = { ItemDoublingChance: 0, CurrencyDoublingChance: 0, BuriableDoublingChance: 0 };
   const enemyStanceId = target?.stances[0]?.[0];
   const enemyStance = model.stances[enemyStanceId];
   const enemyStyle = enemyStance?.style;
@@ -197,6 +198,12 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
   function add(rows, count = 1) {
     for (const row of rows ?? []) {
       const c = row.LocalContext;
+      if (c?.Component?.Entity === 'MelvorBase:Combat' && c.Component.Component === 'Loot' &&
+          row.Stat?.StatsType === 'MelvorBase:CombatLoot' && Object.hasOwn(loot, row.Stat.Name) &&
+          !row.Scaling && !row.FromContext && !row.Condition && Number.isFinite(row.Value) &&
+          Object.keys(c).every(key => key === 'Component' || c[key] == null)) {
+        loot[row.Stat.Name] += row.Value * count;
+      }
       if (c?.Component?.Entity === 'MelvorBase:Combat' && !row.FromContext &&
           (!row.Scaling || row.Scaling.Type === 'MelvorBase:Level') &&
           (!row.Condition || (row.Condition.Type === 'MelvorBase:CharacterUsingStance' &&
@@ -490,7 +497,8 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
         (stat === 'EffectLifesteal' ? Math.max(0, side === 'Enemy' ? enemyMod(stat) : mod(stat)) : 0));
     return combatAttributes(model, character, target, area, spells, foodRules, { quick, forecast: phase });
   }
-  return { levels, stats, evasion, stanceId, style: stance.style, element, damageType, protectionType, light, darkness, interval: attackInterval,
+  return { loot: Object.fromEntries(Object.entries(loot).map(([key, value]) => [key, combatProbability(value)])),
+    levels, stats, evasion, stanceId, style: stance.style, element, damageType, protectionType, light, darkness, interval: attackInterval,
     combatLevel: Math.floor(ratio(style.CombatLevelRatios, levels)), maxHp, minHit, maxHit, accuracy, hitChance, power,
     currentHp: saved.hitpoints, protection, crit, critMultiplier, reflect: mod('PercentAttackReflect'), ammoReady, usable,
     attacksPerKill, hitsPerKill: hits, prayerXpPerKill, enemy, foodBonuses, lifesteal: Math.max(0, stat(style.LifestealStat)), enemyHp, respawn,

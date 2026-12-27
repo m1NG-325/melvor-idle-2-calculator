@@ -5,6 +5,7 @@ let dropChanceIndex;
 let dropChanceMatches = [];
 let dropPageSize = 1;
 let dropPage = 0;
+let restoredDropOffset;
 let dropFilterKey;
 let focusDropEstimate = false;
 
@@ -186,6 +187,10 @@ function renderDropPage() {
     dropPage = Math.floor((selected >= first && selected < first + dropPageSize ? selected : first) / size);
     dropPageSize = size;
   }
+  if (restoredDropOffset != null && dropChanceMatches.length) {
+    dropPage = Math.floor(restoredDropOffset / dropPageSize);
+    restoredDropOffset = undefined;
+  }
   const count = dropChanceMatches.length;
   const pages = Math.max(1, Math.ceil(count / dropPageSize));
   dropPage = Math.min(pages - 1, Math.max(0, dropPage));
@@ -279,10 +284,14 @@ function dropActionRate(action, where) {
 function renderDropResults({ chance, rolls, quantity, hits = quantity, container, combat, hoursFor }) {
   const odds = rolls == null || !quantity ? undefined :
     chance === 0 ? 0 : chanceForDropQuantity(chance, rolls, hits);
+  const average = quantity > 0 && hits > 0 && chance > 0 ? hits / chance : undefined;
+  const averageHours = average && hoursFor ? hoursFor(average) : null;
   const cards = [
     [quantity ? t('至少获得 {count} 件的概率', { count: fullNumber(quantity) }) : t('请输入 1 到 100 的整数'),
       odds == null ? '—' : chance < 1 && odds > 0.9999 ? '>' + dropPercent(0.9999) : dropPercent(odds)],
     [t(combat ? '预计击杀数' : container ? '计划开箱数' : '计划次数'), rolls == null ? '—' : fullNumber(rolls)],
+    [t('平均所需次数（不保证）'), average ? decimals.format(average) : '—'],
+    ...(hoursFor ? [[t('按平均次数估算用时'), Number.isFinite(averageHours) ? formatXpDuration(averageHours) : '—']] : []),
     [t(combat ? '单次击杀掉落概率' : '单次获得概率'), dropPercent(chance)]
   ];
   byId('dropChanceMetrics').replaceChildren(...cards.map(([title, value]) => {
@@ -353,8 +362,12 @@ function combatDropHours(horizon, needed) {
   for (const phase of horizon.phases) {
     if (phase.lethalHit) break;
     const progress = phase.hours * phase.killsPerHour;
-    if (phase.killsPerHour > 0 && completedCombatCount(completed + progress) >= needed) {
-      return elapsed + Math.min(phase.hours, (needed - completed) / phase.killsPerHour);
+    // A mean can be fractional. Rounding down before choosing a phase can
+    // move the result into the next phase and interpolate backwards.
+    const end = completed + progress;
+    const tolerance = Math.min(1e-7, Math.abs(end) * Number.EPSILON * 2);
+    if (phase.killsPerHour > 0 && end + tolerance >= needed) {
+      return elapsed + Math.min(phase.hours, Math.max(0, needed - completed) / phase.killsPerHour);
     }
     completed += progress;
     elapsed += phase.hours;
@@ -487,6 +500,9 @@ function renderDropChance() {
         auto?.limit && t('预计补给或生命值将在 {time} 后限制继续战斗。', { time: formatXpDuration(auto.activeHours) })
     ].filter(Boolean).join(' · ') : t('暂无可用的配装估算，可切换为手动输入。');
   const kills = manual && rate > 0 && hours.checkValidity() ? completedCombatCount(rate * hours.valueAsNumber) : usable ? auto.kills : undefined;
+  const doubling = attrs?.loot?.[drop.buriable ? 'BuriableDoublingChance' : 'ItemDoublingChance'];
+  if (doubling > 0) byId('dropChanceRateHint').textContent += ' · ' +
+    t('数量翻倍概率 {chance}，不改变单次掉落率。', { chance: dropPercent(doubling) });
   if (quantity > 1) byId('dropChanceRateHint').textContent += ' · ' + t('按每次命中获得 1 件保守估算。');
   let horizon;
   const hoursFor = usable ? needed => {
@@ -573,5 +589,5 @@ function initDropChance() {
   syncDropChanceHash();
 }
 
-if (typeof module !== 'undefined') module.exports = { combatDropProbability, killsForDropProbability,
+if (typeof module !== 'undefined') module.exports = { combatDropHours, combatDropProbability, killsForDropProbability,
   chanceForDropQuantity, rollsForDropQuantity };
