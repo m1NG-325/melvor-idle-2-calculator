@@ -114,3 +114,89 @@ test('queue preflight distinguishes a goal with zero output from a material shor
   `, context);
   assert.deepEqual(JSON.parse(serialized), { blocked: true, reason: '预计当前行动无法推进目标' });
 });
+test('queue consumes finite potions across phases and later steps without modifying the save', () => {
+  const ctx = vm.createContext({ t: key => key, requirementClauses: groups => groups,
+    chargeUsePerCycle: () => 1, meetsRequirements: () => true,
+    productionCycle: (action, actor) => ({
+      durationForCycles: n => n * (actor.skillPhaseModifiers.length ? 1 : 2),
+      fishing: {junkChance:0}, inputs:[], drops:[], stockCycles:Infinity, direct:0, xpForCycles: () => 0
+    }) });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'action-queue.js'), 'utf8'), ctx);
+  const result = vm.runInContext(`
+    const key = 'Fishing:ShallowPools';
+    const targets = new Map([[key, {skill:'Fishing', groups:[], action:{kind:'Fishing',costs:[]}}]]);
+    const data = {items:{Boost:{skillCharges:{events:[{skill:'Fishing'}], modifiers:[{}]}}}};
+    const actor = {characterId:'test',levels:{Fishing:99},stock:{},equipped:{Fishing:['Boost']},
+      skillToolbelt:{Fishing:[{id:'Boost',quantity:10}]}};
+    const plan = [20,10].map(value => ({key,minutes:0,goal:{type:'recipes',value}}));
+    [...queueForecast(plan,actor,data,targets).map(row => row.seconds), actor.skillToolbelt.Fishing[0].quantity];
+  `, ctx);
+  assert.deepEqual([...result], [30,20,10]);
+});
+
+test('duration shortcuts require complete units', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'ui.js'), 'utf8');
+  const parse = vm.runInNewContext(ui.slice(ui.indexOf('function parseDurationMinutes'), ui.indexOf('function initIdleDurations')) + 'parseDurationMinutes');
+  for (const text of ['1h30m','1小时 30分钟','90m','1.5h']) assert.equal(parse(text),90);
+  assert.equal(parse('1d'),1440);
+  for (const bad of ['1h-30m','30','1h!','']) assert.ok(Number.isNaN(parse(bad)));
+});
+test('forecast recalculates on level up and skips verified completed mastery only', () => {
+  const ctx = vm.createContext({ t: key => key, requirementClauses: groups => groups,
+    productionCycle: (action, actor) => ({
+      durationForCycles: n => n * (actor.levels.Fishing === 1 ? 4 : 2),
+      fishing: {junkChance:0}, inputs:[], drops:[], stockCycles:Infinity, direct:0,
+      xpForCycles: n => n*10, xpPerCycle:10, planXp: xp => ({attempts:Math.ceil(xp/10)})
+    }) });
+  for (const script of ['xp-progress.js','action-queue.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', script), 'utf8'), ctx);
+  }
+  const result = vm.runInContext(`
+    const key = 'Fishing:ShallowPools';
+    const targets = new Map([[key, {skill:'Fishing', groups:[], action:{kind:'Fishing',costs:[]}}]]);
+    const actor = {characterId:'test',levels:{Fishing:1},skillXp:{Fishing:73},stock:{},
+      masteryTasks:{Fishing:{TestTask:{complete:true}}}};
+    const plan = [{key,minutes:1,masteryTask:'TestTask'},{key,minutes:0,goal:{type:'recipes',value:5}}];
+    [...queueForecast(plan,actor,{},targets).map(row => row.seconds),
+      queueForecast(plan,{...actor,unverified:true},{},targets)[0].seconds,actor.levels.Fishing];
+  `, ctx);
+  assert.deepEqual([...result],[0,12,60,1]);
+});
+
+test('preflight skips absolute goals before loadout and keeps fractional stock below the target', () => {
+  const ctx = vm.createContext({t: key => key, requirementClauses: groups => groups, meetsRequirements: () => true,
+    productionCycle: (_action, actor) => ({
+      durationForCycles: n => n * (actor.equipped.Fishing.length ? 1 : 5),
+      inputs:[], drops:[{id:'Fish',quantity:1}], stockCycles:Infinity, direct:0, xpForCycles: () => 0
+    }) });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'action-queue.js'), 'utf8'), ctx);
+  const result = vm.runInContext(`
+    const key = 'Fishing:River';
+    const targets = new Map([[key, {skill:'Fishing', groups:[], action:{kind:'Fishing',costs:[]}}]]);
+    const actor = {characterId:'test',levels:{Fishing:5},stock:{Fish:1.6,Pole:1},equipped:{Fishing:[]},skillToolbelt:{Fishing:[]}};
+    const loadout = [{slot:'Rod',item:'Pole'}];
+    const plan = [{key,minutes:0,loadout,goal:{type:'owned',item:'Fish',value:1}},
+      {key,minutes:0,loadout,goal:{type:'level',value:5}},
+      {key,minutes:0,goal:{type:'owned',item:'Fish',value:2}}];
+    queueForecast(plan,actor,{items:{Pole:{}}},targets).map(row=>row.seconds);
+  `, ctx);
+  assert.deepEqual([...result],[0,0,5]);
+});
+
+test('an expired charge cannot make a five-unit goal reachable from two batches of two', () => {
+  const ctx = vm.createContext({t: key=>key,requirementClauses: groups=>groups,chargeUsePerCycle:()=>1,
+    productionCycle: (_action, actor) => {
+      const stockCycles = Math.floor(actor.stock.Ore/2);
+      return {durationForCycles: n=>n, inputs:[{id:'Ore',qty:2,quantity:2}], drops:[], stockCycles,
+        inputStockCycles:new Map([['item:Ore',stockCycles]]),inputRequired:(qty,n)=>qty*n,direct:0,xpForCycles:()=>0};
+    }});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'action-queue.js'), 'utf8'), ctx);
+  const row = vm.runInContext(`
+    const targets = new Map([['forge',{skill:'Smithing',groups:[],action:{kind:'Artisan',costs:[['Ore',2]]}}]]);
+    const data = {items:{Boost:{skillCharges:{events:[{skill:'Smithing'}], modifiers:[]}}}};
+    const actor = {characterId:'test',levels:{Smithing:5},stock:{Ore:5},skillToolbelt:{Smithing:[{id:'Boost',quantity:1}]}};
+    queueForecast([{key:'forge',minutes:0,goal:{type:'spent',item:'Ore',value:5}}],actor,data,targets)[0];
+  `, ctx);
+  assert.equal(row.blocked,true);
+  assert.equal(row.missing[0].missing,1);
+});

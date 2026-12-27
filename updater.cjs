@@ -60,6 +60,29 @@ function digestFromAssetPage(html, zipName) {
   return /\bvalue="sha256:([a-f0-9]{64})"/i.exec(html.slice(start, html.indexOf('>', offset)))?.[1] ?? null;
 }
 
+// A data-only release asset may certify a new game build against an unchanged bridge.
+async function compatibilityEntry(version, build, bridgeSha256, download = fetchBytes) {
+  const tag = 'v' + version;
+  if (!versionPattern.test(version) || !/^\d+$/.test(build) || !/^[a-f0-9]{64}$/.test(bridgeSha256)) return;
+  const name = 'queue-compatibility.json';
+  const url = RELEASES_URL + '/download/' + tag + '/' + name;
+  const api = new URL('https://api.github.com/repos' + repository + '/releases/tags/' + tag);
+  const release = JSON.parse(await download(api, { api: true }));
+  if (release.tag_name !== tag || release.draft || release.prerelease) return;
+  const asset = release.assets?.find(row => row.name === name && row.browser_download_url === url && row.state === 'uploaded');
+  if (!asset) return;
+  if (!Number.isInteger(asset.size) || asset.size < 1 || asset.size > 65536) throw Error('invalid-manifest-size');
+  const bytes = await download(new URL(url), { size: asset.size, allowRedirect: true });
+  if ('sha256:' + createHash('sha256').update(bytes).digest('hex') !== asset.digest) throw Error('invalid-release-digest');
+  const data = JSON.parse(bytes);
+  if (data.version !== version || data.bridgeSha256 !== bridgeSha256 || !Array.isArray(data.runtimes)) return;
+  const matches = data.runtimes.filter(row => row?.build === String(build));
+  if (matches.length !== 1) return;
+  const { sha256, size } = matches[0];
+  if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(size) || size <= 0) return;
+  return { sha256, size };
+}
+
 async function releaseAsset(version) {
   const tag = 'v' + version;
   const name = 'Melvor-Idle-2-Calculator-' + tag + '.zip';
@@ -210,4 +233,4 @@ async function installUpdate(root, version, previousVersion, start, report) {
   }
 }
 
-module.exports = { installedUpdates, installUpdate };
+module.exports = { compatibilityEntry, installedUpdates, installUpdate };

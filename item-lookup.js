@@ -2,6 +2,8 @@ const itemLookupPageSize = 20;
 let itemLookupIndex;
 let itemLookupMatches = [];
 let itemLookupOffset = 0;
+let restoredItemOffset;
+let itemQueryKey;
 let itemLookupSelected;
 const itemUseLabels = {
   ingredient: '配方材料', entry: '入场消耗', automation: '自动化消耗', purchaseCost: '购买消耗',
@@ -152,7 +154,14 @@ function searchItemLookup() {
     const direction = order === 'price-desc' ? -1 : 1;
     itemLookupMatches.sort((a, b) => direction * (a.price - b.price));
   }
-  itemLookupOffset = 0;
+  const key = JSON.stringify([input, order]);
+  if (key !== itemQueryKey) itemLookupOffset = 0;
+  itemQueryKey = key;
+  if (restoredItemOffset != null) {
+    itemLookupOffset = Math.floor(restoredItemOffset / itemLookupPageSize) * itemLookupPageSize;
+    restoredItemOffset = undefined;
+  }
+  if (itemLookupOffset >= itemLookupMatches.length) itemLookupOffset = 0;
   renderItemLookupList();
 }
 

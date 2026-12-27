@@ -104,6 +104,8 @@ function questSourceNotes(where, restrictions) {
 
 function questSourceRequirementMet(req, character = profile) {
   switch (req.type) {
+    case 'AgilityTechniqueLevel':
+      return character.xpSkillState?.Agility ? meetsRequirements([req], character) : null;
     case 'Level':
       return meetsShopCondition(req, character);
     case 'ShopPurchase':
@@ -371,7 +373,14 @@ function questObjectiveLabel(objective) {
 function renderQuestObjective(objective, savedTask, completed) {
   const { kind, item, skill, style } = objective;
   const card = create('div', undefined, 'quest-objective');
-  card.append(create('h3', questObjectiveLabel(objective)));
+  const heading = create('h3', questObjectiveLabel(objective));
+  if (item && catalog.items[item]) {
+    const name = questItem(item);
+    const label = heading.textContent;
+    const offset = label.indexOf(name);
+    if (offset >= 0) heading.replaceChildren(label.slice(0, offset), lookupItemLink(item, name), label.slice(offset + name.length));
+  }
+  card.append(heading);
   const { remaining, note } = questObjectiveProgress(objective, savedTask, completed);
   if (note) card.append(create('p', note, 'quest-objective-progress'));
   if (style) card.append(create('p', t('需使用 {style} 战斗', {

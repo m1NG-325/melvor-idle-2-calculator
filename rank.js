@@ -159,13 +159,16 @@ function thievingSuccess(action, level, stat, bonus) {
   return probability((100 + stealth) / (100 + perception));
 }
 
-function secondarySkillLevel(xp, cap, bonus, divisor, exponent, scale) {
+function secondaryThreshold(next, bonus, divisor, exponent, scale) {
   const step = 2 ** (1 / exponent);
+  return Math.floor((next * (next - 1) + bonus * (2 ** (next / divisor) - step) / (step - 1)) / scale);
+}
+
+function secondarySkillLevel(xp, cap, bonus, divisor, exponent, scale) {
   let level = 1;
   while (level < cap) {
     const next = level + 1;
-    const threshold = Math.floor((next * (next - 1) +
-      bonus * (2 ** (next / divisor) - step) / (step - 1)) / scale);
+    const threshold = secondaryThreshold(next, bonus, divisor, exponent, scale);
     if (!(xp >= threshold)) break;
     level = next;
   }
@@ -186,6 +189,7 @@ function agilityPlan(action, profile, catalog) {
   let attempts = 0;
   let successes = 0;
   let risky = false;
+  const techniqueHits = {};
   for (const [index, obstacle] of action.obstacleData.entries()) {
     const scoped = { ...action, obstacle: obstacle.id, technique: obstacle.technique };
     const difficulty = Math.max(0, obstacle.difficulty + actionModifiers(scoped, profile, catalog)('FlatObstacleDifficulty'));
@@ -202,11 +206,13 @@ function agilityPlan(action, profile, catalog) {
     milliseconds += ((1 - skip) * interval + reset * milliseconds) / (1 - failure);
     attempts += ((1 - skip) + reset * attempts) / (1 - failure);
     successes += ((1 - skip) * chance + reset * successes) / (1 - failure);
+    for (const id of Object.keys(techniqueHits)) techniqueHits[id] *= 1 + reset / (1 - failure);
+    if (obstacle.technique) techniqueHits[obstacle.technique] = (techniqueHits[obstacle.technique] ?? 0) + (1 - skip) * chance / (1 - failure);
     restarts += reset * (restarts + 1) / (1 - failure);
     risky ||= failure > 0 && obstacle.damage > 0 && probability(stat('AvoidDamageChance')) < 1;
   }
   const stats = actionModifiers(action, profile, catalog);
-  return { seconds: milliseconds / 1000, entries: 1 + restarts, attempts, successes, risky,
+  return { seconds: milliseconds / 1000, entries: 1 + restarts, techniqueHits, attempts, successes, risky,
     preservation: probability(stats('EntryCostPreservationChance')) };
 }
 
@@ -942,6 +948,9 @@ function evaluateAction(action, profile, catalog, settings) {
       }
     }
   }
+  if (agility) for (const [id, quantity, chance] of action.obstacleProducts ?? []) {
+    add(id, quantity * chance * agility.successes, 'obstacle', { random: randomChance(chance) });
+  }
   const singleProduct = Boolean(cooking || brewing);
   const products = singleProduct ? [...action.rewards].sort((a, b) => a[2] - b[2]) : action.rewards;
   let productChanceLeft = 1;
@@ -1239,7 +1248,7 @@ function projectHourlyProduction(action, profile, catalog) {
   return evaluate(action, profile, catalog, { seconds: 3600, hours: 1, itemProjection: true });
 }
 
-function productionCycle(action, profile, catalog, { preview = false, requirementsOnly = false } = {}) {
+function productionCycle(action, profile, catalog, { preview = false, requirementsOnly = false, includeRisky = false } = {}) {
   if (action.kind === 'ItemUpgrade' || action.kind === 'ShopPurchase') {
     const restrictions = productionRestrictions(action, profile);
     if (requirementsOnly) return { restrictions };
@@ -1253,7 +1262,7 @@ function productionCycle(action, profile, catalog, { preview = false, requiremen
   }
   const restrictions = preview || requirementsOnly ? productionRestrictions(action, profile) : [];
   if (requirementsOnly) return { restrictions };
-  const row = evaluate(action, profile, catalog, { seconds: 3600, hours: 1, production: true, productionPreview: preview });
+  const row = evaluate(action, profile, catalog, { seconds: 3600, hours: 1, production: true, includeRisky, productionPreview: preview });
   return row && { ...row, restrictions };
 }
 
@@ -1278,5 +1287,5 @@ function rank(catalog, profile, options) {
   return results.sort((a, b) => b[metric] - a[metric] || b.net - a.net || a.action.id.localeCompare(b.action.id));
 }
 
-if (typeof module !== 'undefined') module.exports = { rank, evaluate, actionModifiers, projectHourlyProduction, productionCycle,
+if (typeof module !== 'undefined') module.exports = { agilityTechniqueLevel, rank, evaluate, actionModifiers, projectHourlyProduction, productionCycle,
   canUseSacrificialAnvil, canUseAstralOfferings };

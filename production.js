@@ -758,7 +758,8 @@ function localizeProductionFocus() {
   for (const option of skillOptions) {
     option.textContent = t('{skill} XP', { skill: skillName(option.value.slice(3), productionView.catalog.xpSkills ?? {}) });
   }
-  skillOptions.sort((a, b) => a.textContent.localeCompare(b.textContent, uiLocale()));
+  const skillOrder = Object.keys(productionView.catalog.xpSkills ?? {});
+  skillOptions.sort((a, b) => skillOrder.indexOf(a.value.slice(3)) - skillOrder.indexOf(b.value.slice(3)));
   focus.append(...skillOptions);
 }
 
@@ -876,7 +877,8 @@ function renderProductionComparison(plans, canCalculate, byQuantity, xpFocus = f
   byId('productionComparisonRows').replaceChildren(...plans.map(plan => {
     const row = create('tr');
     const name = productionTargetName(plan.item);
-    const item = create('th', name);
+    const item = create('th');
+    item.append(plan.item ? lookupItemLink(plan.item, name) : name);
     item.scope = 'row';
     if (plan === best) item.append(create('small', t(xpFocus ? '可执行方案中 XP 最高' : byQuantity ? '可执行方案中耗时最短' : '可执行方案中收益最高'), 'production-compare-best'));
     const hasPlan = Boolean(plan.steps);

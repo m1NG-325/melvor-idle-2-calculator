@@ -1,6 +1,10 @@
 const { GOLD, localId } = require('./game-data.cjs');
 const { makeQuestGuide, normalizeRequirements: requirements } = require('./quest-catalog.cjs');
 
+const gameOrder = ['Attack','Strength','Defence','Hitpoints','Ranged','Magic','Prayer','Slayer','Farming','Ranching',
+  'Woodcutting','Firemaking','Fishing','Cooking','Mining','Smithing','Fletching','Crafting','Runecrafting',
+  'Hunting','Beastcrafting','Astrology','Herblore','Thieving','Agility'];
+const orderedSkills = skills => Object.fromEntries([...new Set([...gameOrder, ...Object.keys(skills)])].filter(id => Object.hasOwn(skills, id)).map(id => [id, skills[id]]));
 const SKILLS = {
   Woodcutting: '伐木', Mining: '采矿', Fishing: '钓鱼', Thieving: '扒窃',
   Smithing: '锻造', Cooking: '烹饪', Crafting: '制造', Fletching: '弓匠',
@@ -57,6 +61,7 @@ function makeCombatTargets(data, items, attacks) {
     }
   }
   const average = entry => (entry.MinQuantity + entry.MaxQuantity) / 2;
+  const buriables = new Set((data.Objects.Item ?? []).filter(item => item.Capabilities?.['MelvorBase:Bury']).map(item => item.Id));
   function rewards(source) {
     const quantities = new Map();
     const noDrop = new Map();
@@ -92,7 +97,7 @@ function makeCombatTargets(data, items, attacks) {
     const gold = (source?.FixedCurrencies ?? []).reduce((sum, entry) =>
       entry.Currency === GOLD ? sum + average(entry) : sum, 0);
     return { gold, drops: Array.from(quantities, ([id, perKill]) =>
-      ({ id, perKill, chance: -Math.expm1(noDrop.get(id) ?? 0) })) };
+      ({ id, perKill, ...(buriables.has(id) && { buriable: true }), chance: -Math.expm1(noDrop.get(id) ?? 0) })) };
   }
   const enemies = new Map((data.Objects.Enemy ?? []).map(enemy => [enemy.Id, {
       id: enemy.Id, name: enemy.DisplayName, areas: areasByEnemy.get(enemy.Id) ?? [], ...rewards(enemy.Drops),
@@ -443,6 +448,15 @@ function makeCatalog(data) {
         case 'Astrology':
           action.constellation = recipe.Id;
           action.knowledge = recipe.BaseKnowledge;
+          action.nodeCosts = recipe.MinorNodeUnlockKnowledge;
+          action.nodesPerMajor = recipe.MinorNodesPerMajorNode;
+          action.observations = (objects.AstrologyTableEvent ?? []).filter(table =>
+            table.EventType === 'MelvorBase:Observation' && recipe.Events?.includes('MelvorBase:' + table.Id))
+            .flatMap(table => {
+              const total = table.Events.reduce((sum, row) => sum + row.Weight, 0);
+              return table.Events.map(row => ({ id: localId(row.Event), chance: table.Chance * row.Weight / total,
+                requirements: requirements(table.Requirements ?? []) }));
+            });
           action.minorNodes = recipe.MinorNodes.map(localId);
           action.majorNodes = recipe.MajorNodes.map(localId);
           action.minorNodeModifiers = persistentModifiers(recipe.PerMinorNodeBonuses);
@@ -511,9 +525,11 @@ function makeCatalog(data) {
         id: 'Agility:' + path.Id, recipe: course.Id, course: course.Id, path: path.Id, location,
         name: [plainName(course), (course.Paths.length > 1 ? plainName(path) : '')].filter(Boolean).join(' · '),
         area: area?.DisplayName, skill: 'Agility', kind: 'Agility', baseXp: path.BaseExperience,
+        techniqueXp: course.GivesTechniqueXP ? path.BaseTechniqueExperience : 0,
+        obstacleProducts: (path.RandomObstacleProducts ?? []).map(product),
         obstacleData: obstacles.map(row => ({ id: row.Id, ms: row.BaseInterval, technique: localId(row.Technique),
           difficulty: row.Difficulty, damage: row.Damage, trap: row.IsTrap })),
-        requirementGroups: requirementGroups(area, course, path), cash: 0, rewards: [],
+        requirementGroups: requirementGroups(area, course, path), cash: 0, rewards: (course.CompletionRewards?.Items ?? []).map(product),
         costs: itemCosts(course.EntryCost), currencyCosts: currencyCosts(course.EntryCost)
       });
     }
@@ -607,7 +623,7 @@ function makeCatalog(data) {
     const source = task.Goal ?? task.ConditionGoal ?? task.TriggerGoal;
     const data = source?.Data ?? {};
     const target = Object.fromEntries([
-      ['recipe', data.Recipe], ['category', data.Category], ['subcategory', data.Subcategory],
+      ['targetType', data.TargetType], ['recipe', data.Recipe], ['category', data.Category], ['subcategory', data.Subcategory],
       ['goalCategory', data.GoalCategory], ['item', data.Item], ['location', data.Location], ['animal', data.Animal],
       ['statistic', data.Statistic], ['currency', data.Currency], ['pet', data.Pet], ['skill', data.Component?.Entity],
       ['potionGroup', data.PotionGroup], ['potency', data.Potency]
@@ -773,8 +789,13 @@ function makeCatalog(data) {
       ({ count: bonus.ItemCount, rows: bonus.Modifiers?.Component, xpModifiers: persistentModifiers(bonus.Modifiers) })) }))
   };
   const statisticSubjects = named(['Enemy', 'Dungeon', 'CombatStyle', 'CombatEffect', 'Prayer', 'HuntingAnimal',
-    'HuntingAnimalSpecies', 'RanchingAnimal', 'SlayerMaster', 'AstrologyObservationEvent', 'AstrologyConstellation',
+    'HuntingAnimalSpecies', 'RanchingAnimal', 'SlayerMaster', 'AstrologyObservationEvent', 'AstrologyItemEvent', 'AgilityTechnique', 'AstrologyConstellation',
     'AgilityCourse', 'FarmingRecipe', 'ThievingRecipe']);
+  const masteryPets = new Set(['Thieving', 'Agility', 'Astrology'].flatMap(skill =>
+    (mastery[skill]?.tasks ?? []).map(task => task.target?.pet)));
+  for (const pet of objects.Pet) {
+    if (masteryPets.has(pet.Id)) statisticSubjects[pet.Id] = { name: pet.DisplayName };
+  }
   const anvil = objects.SacrificialAnvilRewardMode?.find(row => row.Id === 'SacrificialAnvil');
   const smithingModes = data.EntityConfig['MelvorBase:Smithing']?.RewardModes ?? [];
   const sacrificialAnvil = anvil && smithingModes.some(row => localId(row.Id) === anvil.Id) ? {
@@ -817,11 +838,12 @@ function makeCatalog(data) {
   for (const action of xpActions) {
     action.outputItems = [...new Set([...(action.rewards ?? []).map(([id]) => id), ...(action.fish ?? []).map(([id]) => id),
       ...(action.special ?? []).map(([id]) => id), ...(action.hitRewards ?? []).map(([id]) => id),
+      ...[action.common, action.rare, action.completion, action.obstacleProducts].flatMap(table => (table ?? []).map(row => row[0])),
       ...(action.events ?? []).map(row => row.item), ...(action.modeProducts ?? []), action.ore?.[0],
       action.bar, action.stone, action.essence, action.junk].filter(id => items[id]))];
   }
   return { items, actions, itemUpgrades, productionPurchases, ...makeItemDetails(data), ...makeCombatTargets(data, items, combatAttacks), combatSlots, combatSpells, combatSupplies, combatModel, statisticSubjects, skillToolSlots, skillShop,
-    skills: SKILLS, xpActions, xpSkills: XP_SKILLS, xpSkillData, actionCategoryOrder, shopModifiers, astrologyModifiers,
+    skills: orderedSkills(SKILLS), xpActions, xpSkills: orderedSkills(XP_SKILLS), xpSkillData, actionCategoryOrder, shopModifiers, astrologyModifiers,
     petModifiers, equipmentSets, mastery, masteryCategories, bonfires, sacrificialAnvil, astralOfferings, questGuide: makeQuestGuide(data) };
 }
 

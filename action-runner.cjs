@@ -2,9 +2,13 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { randomUUID } = require('node:crypto');
 const { directQueueSkills } = require('./game-bridge.cjs');
 
+const restartErrors = ['restart-conflict', 'restart-save', 'restart-unresponsive', 'restart-multiple', 'restart-unverified', 'restart-window', 'restart-timeout', 'restart-failed'];
+const connectionErrors = [...restartErrors, 'character-not-found', 'game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
+  'bridge-override-conflict', 'direct-link-failed', 'queue-no-space'];
+
 function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   characterTimeout = 90000, now = () => performance.now(), report = () => {}, toolSlots = {}, items = {},
-  loadCheckpoint, saveCheckpoint, resolveCharacter } = {}) {
+  loadCheckpoint, saveCheckpoint, masteryComplete, resolveCharacter } = {}) {
   let controller;
   let queueTask;
   let restartTask;
@@ -88,6 +92,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         });
       }
       return { key: definition.key ?? step.key, skill, target, ...(path && { path }), minutes: step.minutes,
+        ...(!goal && typeof step.masteryTask === 'string' && /^[\w-]{1,120}$/.test(step.masteryTask) && { masteryTask: step.masteryTask }),
         ...(goal && { goal }), ...(loadout?.length && { loadout }), ...(skipWhenStock && { skipWhenStock }) };
     });
   }
@@ -112,8 +117,22 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     const totalSteps = steps.length;
     let round = (resume?.round ?? 1) - 1;
     setStatus('connecting', { totalSteps });
-    if (restartGame) await bridge.restart(signal);
-    else await bridge.connect(signal);
+    if (restartGame) {
+      setStatus('restarting', { totalSteps });
+      try {
+        await bridge.restart(signal);
+      } catch (error) {
+        if (signal.aborted || connectionErrors.includes(error?.message)) throw error;
+        throw new Error('restart-failed', { cause: error });
+      }
+    } else await bridge.connect(signal);
+    if (resume && resolveCharacter) {
+      // Closing the game may have just written a new save. Do not reuse a pre-exit hash.
+      const fresh = resolveCharacter(characterId);
+      if (!fresh) throw new Error('character-not-found');
+      character = fresh.name ?? character;
+      saveHash = fresh.saveHash;
+    }
     let ranStep;
     do {
       round++;
@@ -134,6 +153,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         let lastCheckpointAt = -Infinity;
         const checkpointId = randomUUID();
         async function sendWithRetry(operation, payload, duration) {
+          const deadline = now() + 90000;
           for (let retries = 1; ; retries++) {
             try {
               return await bridge.send(operation, payload, signal);
@@ -141,7 +161,11 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               const code = error?.code ?? error?.message;
               if (signal.aborted || !['bridge-unavailable', 'EACCES', 'EPERM', 'EBUSY', 'ENOENT'].includes(code) ||
                   bridge.connected?.() !== true) throw error;
-              if ([1, 5, 15].includes(retries)) report('queue_connection_retry', { operation, step: stepNumber, round, code, retries });
+              if (now() >= deadline || retries >= 15) {
+                report('queue_connection_timeout', { operation, step: stepNumber, round, code, retries });
+                throw new Error('bridge-unavailable', { cause: error });
+              }
+              if ([1, 5, 10].includes(retries)) report('queue_connection_retry', { operation, step: stepNumber, round, code, retries });
               setStatus('reconnecting', { ...runStep, ...latestProgress, ...timing(), duration, code, retries });
               await wait(Math.min(10000, 1000 * retries), undefined, { signal });
             }
@@ -166,6 +190,17 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           setStatus(state, { ...runStep, ...timing(), resumeId: checkpointId });
         }
         try {
+          let nextMasteryCheck = -Infinity;
+          function taskFinished() {
+            if (!step.masteryTask || !characterId || !masteryComplete || now() < nextMasteryCheck) return false;
+            nextMasteryCheck = now() + 15000;
+            try { return masteryComplete(characterId, step.skill, step.masteryTask) === true; }
+            catch { return false; } // Partial writes and unavailable saves retain the time limit.
+          }
+          if (taskFinished()) {
+            record(runStep, 'goal-met');
+            continue;
+          }
           saveProgress();
           setStatus('switching', { ...runStep, ...timing() });
           while (true) {
@@ -175,7 +210,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               return;
             }
             mayOwnAction = true;
-            const { key, ...command } = step;
+            const { key, masteryTask, ...command } = step;
             const result = await sendWithRetry('start', { ...command, character, characterId, lease,
               ...(saveHash && { saveHash }) });
             if (result === 'started') {
@@ -206,6 +241,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           const duration = step.minutes * 60000;
           let initial = ['item', 'spent', 'recipes'].includes(step.goal?.type) ? 0 : undefined;
           let lastSample = now();
+          let lastTick = lastSample;
+          let stalled = false;
           let activeElapsed = 0;
           setStatus('running', { ...runStep, ...timing(), duration, remaining: duration || -1 });
           while (true) {
@@ -213,6 +250,16 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             const next = await sendWithRetry('inspect', { lease }, duration);
             const progress = /^(running|paused):(-?\d+)(?::(\d+):(\d+))?(?:@(\d+))?$/.exec(next);
             if (progress) {
+              if (progress[1] === 'running' && taskFinished()) {
+                const stopped = await sendWithRetry('stop', { lease }, duration);
+                mayOwnAction = stopped !== 'stopped' && stopped !== 'action-changed';
+                if (stopped !== 'stopped') {
+                  interrupted(stopped === 'action-changed' ? stopped : 'bridge-unavailable');
+                  return;
+                }
+                record(runStep, 'goal-met');
+                break;
+              }
               const current = progress[3] == null ? undefined : Number(progress[3]);
               const target = progress[4] == null ? undefined : Number(progress[4]);
               const sampled = now();
@@ -220,8 +267,17 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               if (progress[5] !== undefined) stepElapsed = Number(progress[5]);
               else if (remaining >= 0) stepElapsed = Math.max(0, duration - remaining);
               else if (progress[1] === 'running' && status.state === 'running') stepElapsed += Math.round(sampled - lastSample);
+              // Lack of drops is normal. Only flag a frozen game timer, never an unchanged item counter.
+              if (progress[1] !== 'running' || status.state !== 'running' ||
+                  (progress[5] === undefined && remaining < 0) || status.stepElapsed !== timing().stepElapsed ||
+                  status.remaining !== remaining || status.current !== current) lastTick = sampled;
+              const frozen = sampled - lastTick >= 60000;
+              if (frozen !== stalled) report(frozen ? 'queue_clock_stalled' : 'queue_clock_resumed',
+                { step: stepNumber, round });
+              stalled = frozen;
               latestProgress = { current, target, remaining };
-              if (sampled - lastCheckpointAt >= 15000) saveProgress();
+              if (sampled - lastCheckpointAt >= 15000 || (current !== undefined && current !== status.current &&
+                  sampled - lastCheckpointAt >= 3000)) saveProgress();
               if (initial !== undefined && status.state === 'running' && progress[1] === 'running') {
                 activeElapsed += remaining >= 0 && status.remaining >= remaining ?
                   status.remaining - remaining : Math.max(0, sampled - lastSample);
@@ -231,7 +287,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               const completed = (current - initial) / (target - initial);
               const estimatedRemaining = completed > 0 && activeElapsed > 0 ?
                 Math.max(0, Math.ceil(activeElapsed * (1 / completed - 1))) : undefined;
-              setStatus(progress[1], { ...runStep, ...timing(), duration, remaining, initial, current, target,
+              setStatus(progress[1], { ...runStep, ...timing(), duration, remaining, initial, current, target, ...(stalled && { stalled }),
                 ...(estimatedRemaining <= 365 * 86400000 && { estimatedRemaining }) });
               continue;
             }
@@ -244,6 +300,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             return;
           }
         } catch (error) {
+          if (!signal.aborted) report('queue_step_error', { step: stepNumber, round,
+            operation: started ? 'inspect' : 'start', code: /^[A-Z_]{2,24}$/.test(error?.code) ? error.code :
+              connectionErrors.includes(error?.message) || error?.message === 'game-closed' ? error.message : 'unexpected' });
           if (!signal.aborted && (['bridge-unavailable', 'game-closed'].includes(error.message) || started)) {
             interrupted(['bridge-unavailable', 'game-closed'].includes(error.message) ? error.message : 'failed');
             return;
@@ -285,13 +344,11 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     activeCharacterId = characterId;
     resuming = Boolean(resume);
     controller = new AbortController();
-    activePlan = steps.map(({ key, minutes, goal, loadout, skipWhenStock }) => ({ key, minutes, goal, loadout, skipWhenStock }));
+    activePlan = steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask }) => ({ key, minutes, goal, loadout, skipWhenStock, ...(masteryTask && { masteryTask }) }));
     const { signal } = controller;
     queueTask = run(steps, character, characterId, saveHash, repeat === true, signal, resume, restartGame).catch(error => {
-      const known = ['game-already-open', 'bridge-unavailable', 'bridge-build', 'bridge-package',
-        'bridge-override-conflict', 'direct-link-failed', 'queue-no-space'];
       if (status.state !== 'cancel-unconfirmed') {
-        setStatus(signal.aborted ? 'cancelled' : known.includes(error.message) ? error.message : 'failed',
+        setStatus(signal.aborted ? 'cancelled' : connectionErrors.includes(error?.message) ? error.message : 'failed',
           checkpoint ? { step: checkpoint.index + 1, stepKey: checkpoint.step.key, totalSteps: steps.length,
             round: checkpoint.round, resumeId: checkpoint.id } : {});
       }
@@ -302,7 +359,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   return {
     status: (includePlan = false) => restartTask ? { state: 'restarting', skills: directQueueSkills } : {
       ...status, ...(history.length && { history }),
-      ...(!controller && checkpoint && { resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId }),
+      ...(!controller && checkpoint && { resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId,
+        ...(includePlan && { resumeStep: { key: checkpoint.step.key, minutes: checkpoint.step.minutes,
+          goal: checkpoint.step.goal, number: checkpoint.index + 1, total: checkpoint.steps.length } }) }),
       ...(includePlan && activePlan && { plan: activePlan, characterId: activeCharacterId, resuming }),
       ...(includePlan && runStartedAt && { runStartedAt })
     },
@@ -311,7 +370,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
       if (restartTask || equipmentPending) throw new Error('busy');
       controller?.abort();
       restartTask = Promise.resolve(queueTask).then(() => bridge.restart(AbortSignal.timeout(100000)))
-        .then(() => setStatus('game-restarted'), () => setStatus('restart-failed'))
+        .then(() => setStatus('game-restarted'), error => setStatus(restartErrors.includes(error.message) ? error.message : 'restart-failed'))
         .finally(() => { restartTask = undefined; });
     } : undefined,
     resume(id, requestedCharacter, restartGame = false) {

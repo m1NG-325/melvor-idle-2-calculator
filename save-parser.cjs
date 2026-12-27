@@ -215,13 +215,13 @@ function readCurrencies(reader, fallback) {
   return currencies;
 }
 
-function readAstrologyNodes(reader) {
+function readAstrologyNodes(reader, knowledge) {
   if (!reader) return [];
   // Action started flag, tick timer, and two constellation display flags.
   reader.take(16);
   const unlocked = [];
-  for (const constellation of reader.regions().values()) {
-    constellation.double(); // Accumulated knowledge.
+  for (const [id, constellation] of reader.regions()) {
+    knowledge[localId(id)] = constellation.double();
     for (let kind = 0; kind < 2; kind++) {
       const count = constellation.count();
       for (let i = 0; i < count; i++) unlocked.push(localId(constellation.string()));
@@ -230,7 +230,7 @@ function readAstrologyNodes(reader) {
   return unlocked;
 }
 
-function readMastery(components, levels, description, unlockedPets, astrologyNodes, constellations, progressOut) {
+function readMastery(components, levels, description, unlockedPets, astrologyNodes, constellations, progressOut, techniques = {}) {
   const reader = components?.get('MasteryGuild');
   if (!description || !reader) return [];
   if (reader.byte()) reader.string();
@@ -244,7 +244,9 @@ function readMastery(components, levels, description, unlockedPets, astrologyNod
     }
     saved.set(localId(key), { goal, triggered: !!task.byte() });
   }
-  const statistics = components.get('Statistics');
+  // Recipe statistics may already have consumed the shared component cursor.
+  const source = components.get('Statistics');
+  const statistics = source && new SaveCursor(source.buffer);
   const regions = new Map();
   while (statistics && statistics.offset < statistics.buffer.length) {
     for (const [id, region] of statistics.regions()) regions.set(id, region.buffer);
@@ -255,11 +257,23 @@ function readMastery(components, levels, description, unlockedPets, astrologyNod
   function conditionValue(condition) {
     const { Type, Data } = condition ?? {};
     if (Type === 'MelvorBase:Level') return levels[localId(Data.Component.Entity)] ?? 0;
-    if (Type === 'MelvorBase:ValueStatistic' || Type === 'MelvorBase:ItemStatistic') {
+    if (Type === 'MelvorBase:AgilityTechniqueLevel' || Type === 'MelvorBase:AgilityNumTechniquesLevel') {
+      const { agilityTechniqueLevel } = require('./rank.js');
+      return Data.Technique ? agilityTechniqueLevel(techniques[localId(Data.Technique)] ?? 0) :
+        Object.values(techniques).filter(xp => agilityTechniqueLevel(xp) >= Data.Level).length;
+    }
+    if (Data?.Statistic === 'MelvorBase:AstrologyTotalMinorNodesUnlocked') return minor.length;
+    if (Data?.Statistic === 'MelvorBase:AstrologyTotalMajorNodesUnlocked') return major.length;
+    if (Data?.Constellation && Data.Count) {
+      const row = constellations.find(row => row.recipe === localId(Data.Constellation));
+      const nodes = Type === 'MelvorBase:AstrologyMinorNodeUnlockCount' ? row?.minorNodes : row?.majorNodes;
+      return nodes?.filter(id => astrologyNodes.includes(id)).length ?? 0;
+    }
+    if (['MelvorBase:ValueStatistic','MelvorBase:ItemStatistic','MelvorBase:AgilityCourseStatistic','MelvorBase:AstrologyEventStatistic'].includes(Type)) {
       const buffer = regions.get(Data.Statistic);
       if (!buffer) return 0;
       if (Type === 'MelvorBase:ValueStatistic') return new SaveCursor(buffer).double();
-      const key = Data.Item;
+      const key = Data.Item ?? Data.Course ?? Data.Event;
       const stat = new SaveCursor(buffer);
       const count = stat.count();
       for (let i = 0; i < count; i++) {
@@ -272,6 +286,8 @@ function readMastery(components, levels, description, unlockedPets, astrologyNod
   }
   function conditionMet(condition) {
     if (!condition) return true;
+    if (condition.Type === 'MelvorBase:AgilityTechniqueLevel') return conditionValue(condition) >= condition.Data.Level;
+    if (condition.Type === 'MelvorBase:AgilityNumTechniquesLevel') return conditionValue(condition) >= condition.Data.NumTechniques;
     const { Type, Data } = condition;
     if (Type === 'MelvorBase:Level') return (levels[localId(Data.Component.Entity)] ?? 0) >= Data.Level;
     if (Type === 'MelvorBase:PetUnlocked') return unlockedPets.includes(localId(Data.Pet));
@@ -662,7 +678,8 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
   } catch {
     onWarning('Tasks', 'Slayer');
   }
-  const astrologyNodes = readAstrologyNodes(componentsFor('Astrology')?.get('Action'));
+  const astrologyKnowledge = {};
+  const astrologyNodes = readAstrologyNodes(componentsFor('Astrology')?.get('Action'), astrologyKnowledge);
   const recipeStatistics = {
     BankItemFound: readShopStatistic(bankComponents.get('Statistics'), 1, 'BankItemFound'),
     AgilityCourseCompleted: readShopStatistic(componentsFor('Agility')?.get('Statistics'), 3, 'AgilityCourseCompleted'),
@@ -706,7 +723,7 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
   for (const [skill, description] of Object.entries(mastery)) {
     try {
       const progress = {};
-      ranks[skill] = readMastery(componentsFor(skill), levels, description, unlockedPets, astrologyNodes, constellations, progress);
+      ranks[skill] = readMastery(componentsFor(skill), levels, description, unlockedPets, astrologyNodes, constellations, progress, xpSkillState.Agility);
       masteryTasks[skill] = progress;
     } catch {
       onWarning('mastery', skill);
@@ -714,7 +731,7 @@ function parseProfile(data, date, skills, shopSkills = [], mastery = {}, constel
   }
   return {
     ...header, levels, skillXp, equipped, skillToolbelt, skillFood, cookingCharges, ...inventory, ...readShopPurchases(shopReader),
-    dungeonCompletions, slayerCompletions, slayerTasks, astrologyNodes, fishingPriorities, recipeStatistics, unlockedPets, ranks, combat,
+    dungeonCompletions, slayerCompletions, slayerTasks, astrologyNodes, astrologyKnowledge, fishingPriorities, recipeStatistics, unlockedPets, ranks, combat,
     questProgress, bonfire, masteryTasks,
     xpSkillState,
     currencies: readCurrencies(bankComponents.get('Wallet'), header.currencies),
