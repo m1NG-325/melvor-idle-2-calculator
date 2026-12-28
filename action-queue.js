@@ -154,22 +154,22 @@ function queueForecast(steps, character, catalogue, targets, audit) {
     levels: { ...character.levels }, skillXp: { ...character.skillXp }, keep: [],
     equipped: { ...character.equipped }, skillToolbelt: { ...character.skillToolbelt } };
   let canProjectStock = Boolean(actor?.characterId);
-  return steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask }) => {
+  return steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask, masterySkill }) => {
+    const target = targets.get(key);
+    if (masteryTask && target && actor?.characterId && !actor.unverified &&
+        actor.masteryTasks?.[masterySkill ?? target.skill]?.[masteryTask]?.complete === true) {
+      return { seconds: 0, skipped: true, reason: '存档显示精通任务已完成，跳过' };
+    }
     if (canProjectStock && skipWhenStock?.every(({ item, value }) => (actor.stock[item] ?? 0) >= value)) {
       return { seconds: 0, skipped: true, reason: '库存达标，跳过' };
     }
     const limit = minutes > 0 ? minutes * 60 : null;
-    const target = targets.get(key);
     // The bridge checks absolute goals before equipping anything. A skipped
     // step must not change the inventory or equipment of the following step.
     if (canProjectStock && target && goal && (
       (goal.type === 'level' && actor.levels[target.skill] >= goal.value) ||
       (goal.type === 'owned' && (actor.stock[goal.item] ?? 0) >= goal.value) ||
       (goal.type === 'remaining' && (actor.stock[goal.item] ?? 0) <= goal.value))) {
-      return { seconds: 0, skipped: true, reason: '开始前已达标' };
-    }
-    if (!goal && masteryTask && target && actor?.characterId && !actor.unverified &&
-        actor.masteryTasks?.[target.skill]?.[masteryTask]?.complete === true) {
       return { seconds: 0, skipped: true, reason: '开始前已达标' };
     }
     const fallback = !goal && limit !== null ? { seconds: limit, uncertain: true } :
@@ -517,7 +517,7 @@ function queueUpgradeState(character) {
 }
 
 function queuePlanKey(steps) {
-  return JSON.stringify(steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask }) => [masteryTask,
+  return JSON.stringify(steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask, masterySkill, masteryPrep }) => [masteryTask, masterySkill, masteryPrep,
     key, minutes, goal ? [goal.type, goal.value, goal.item] : null,
     (loadout ?? []).map(({ slot, item }) => [slot, item]), skipWhenStock ?? []
   ]));
@@ -608,8 +608,8 @@ function updateQueueTotal() {
   }
   const access = selected && queueAccess(actionQueue.targets.get(selected));
   const hint = byId('queueSelectionAccess');
-  hint.hidden = !access;
-  hint.textContent = access?.description ?? '';
+  hint.hidden = access?.state !== 'locked';
+  hint.textContent = hint.hidden ? '' : access.description;
   hint.dataset.access = access?.state ?? '';
   const start = byId('queueStart');
   start.disabled = busy || queueStatusStale || (steps.length ? !valid || !steps.every(queueCanRun) : !queueCanRun(draft));
@@ -821,6 +821,7 @@ function renderQueueHistory(history) {
   list.replaceChildren(...(history ?? []).slice().reverse().map(row => {
     const target = actionQueue.targets.get(row.stepKey);
     const reason = {
+      'skipped-mastery': '存档显示精通任务已完成，跳过', 'mastery-complete': '精通任务已完成，提前结束',
       'skipped-stock': '库存达标，跳过', 'goal-already-met': '开始前已达标',
       'goal-met': '已达到结束条件', 'time-complete': '已到挂机时长'
     }[row.reason];
@@ -853,6 +854,9 @@ function showQueueRun() {
   compatibilityLine.hidden = webMode || !compatibility;
   compatibilityLine.textContent = compatibility ? t(compatibility, { build: status.build ?? '—' }) : '';
   if (!webMode) {
+    const skipped = byId('queueMasterySkipped');
+    skipped.hidden = !status.masterySkipped?.length;
+    skipped.textContent = skipped.hidden ? '' : t('精通任务已完成，已跳过第 {steps} 步', { steps: status.masterySkipped.join(', ') });
     renderQueueHistory(status.history);
     trackQueueReport(status);
   }
@@ -930,7 +934,8 @@ function refreshActionQueue() {
     const message = row.querySelector('[data-queue-restriction]');
     if (!message) continue;
     const access = queueAccess(actionQueue.targets.get(actionQueue.steps[row.dataset.queueIndex]?.key));
-    message.textContent = access.description;
+    message.hidden = access.state !== 'locked';
+    message.textContent = message.hidden ? '' : access.description;
     message.dataset.access = access.state;
   }
   updateQueueTotal();
@@ -1143,6 +1148,14 @@ function renderActionQueue() {
       else pickedQueueSteps.delete(step);
       renderQueueBatch();
     });
+    if (step.masteryTask) {
+      const badge = create('span', t(step.masteryPrep ? '精通备料' : '精通任务'), 'queue-mastery-badge');
+      badge.classList.toggle('is-prep', Boolean(step.masteryPrep));
+      const skill = step.masterySkill ?? targets.get(step.key)?.skill;
+      const task = catalog.mastery?.[skill]?.tasks?.find(row => row.id === step.masteryTask);
+      if (task) badge.title = masteryDescription(task, skill);
+      target.prepend(badge);
+    }
     target.prepend(pick);
     const message = create('small', '', 'production-restriction queue-restriction');
     message.dataset.queueRestriction = '';
@@ -1158,8 +1171,6 @@ function renderActionQueue() {
     edit.setAttribute('aria-label', t('修改第 {number} 步的结束条件', { number: index + 1 }));
     const condition = create('td', undefined, 'queue-step-goal');
     condition.append(edit);
-    if (step.masteryTask) condition.append(create('small', t('存档确认任务完成后提前结束'), 'queue-restriction muted'));
-    if (step.skipWhenStock?.length) condition.append(create('small', t('库存跳过条件'), 'queue-restriction muted'));
     const duration = create('input');
     Object.assign(duration, { type: 'number', min: step.goal ? 0 : 1, max: maxQueueMinutes, step: 1,
       required: true, value: step.minutes ?? '' });
@@ -1492,8 +1503,11 @@ function initActionQueue(catalog) {
   }
   const readSteps = steps => Array.isArray(steps) ? steps.slice(0, maxQueueSteps).filter(step =>
     typeof step?.key === 'string' && (step.minutes === null || validQueueMinutes(step.minutes)))
-    .map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask }) => ({
-      ...(typeof masteryTask === 'string' && /^[\w-]{1,120}$/.test(masteryTask) && { masteryTask }),
+    .map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask, masterySkill, masteryPrep }) => ({
+      ...(typeof masteryTask === 'string' && /^[\w-]{1,120}$/.test(masteryTask) && {
+        masteryTask, ...(typeof masterySkill === 'string' && /^[\w-]{1,64}$/.test(masterySkill) && { masterySkill }),
+        ...(masteryPrep === true && { masteryPrep })
+      }),
       key: actionQueue.targets.has(key) ? key : oldAgilityKeys.get(key) ?? key, minutes, ...(goal && { goal }),
       ...(skipWhenStock && validQueueStock(skipWhenStock) && { skipWhenStock }),
       ...(Array.isArray(loadout) && { loadout: loadout.slice(0, 32).filter(row =>
@@ -1620,6 +1634,10 @@ function initActionQueue(catalog) {
         value: row.querySelector('[data-stock-value]').valueAsNumber
       }));
       if (conditions.length && validQueueStock(conditions)) step.skipWhenStock = conditions;
+    }
+    if (actionQueue.editing.masteryTask) {
+      const { masteryTask, masterySkill, masteryPrep } = actionQueue.editing;
+      Object.assign(step, { masteryTask, masterySkill, masteryPrep });
     }
     if (pickedQueueSteps.has(actionQueue.editing)) pickedQueueSteps.add(step);
     actionQueue.steps[index] = step;

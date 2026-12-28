@@ -530,6 +530,33 @@ function filterCombatTargets(preferred = byId('combatTarget').value) {
   combatView.includesQuests = byId('combatIncludeQuestLocations').checked;
 }
 
+function slayerTaskOptions(character, preset, state, targets) {
+  if (preset) {
+    const target = targets.find(row => [row.id, row.name, ...Object.values(row.names ?? {})].includes(preset.task));
+    return [{ target, remaining: preset.length - preset.progress, live: true }];
+  }
+  if (!['busy', 'game-closed', 'paused', 'character-required', 'character-loading', 'failed', 'bridge-unavailable'].includes(state)) return [];
+  return (character?.slayerTasks ?? []).filter(task => task.remaining > 0).map(task => ({
+    target: targets.find(row => row.id === task.monster), remaining: task.remaining, live: false
+  }));
+}
+
+async function findSlayerGear(character, target, remaining, valid) {
+  const recipes = new Map();
+  const gear = trainingEquipment(catalog, character, recipes);
+  const compare = (a, b) => Math.min(remaining, b.estimate.kills) - Math.min(remaining, a.estimate.kills) ||
+    a.estimate.activeHours - b.estimate.activeHours || b.estimate.net - a.estimate.net;
+  let result, limited = false;
+  for (const area of target.areas) {
+    const context = { character, target, area, remaining, options: { collect: true, sell: false, keep: new Set() } };
+    const found = await searchCombatGear(context, gear, recipes, compare, valid);
+    if (!found || !valid()) return;
+    limited ||= found.limited;
+    if (found.result && (!result || compare(found.result, result) < 0)) result = { ...found.result, area };
+  }
+  return { result, limited };
+}
+
 function initSlayerPresets() {
   const panel = byId('slayerPanel');
   if (webMode || !panel) return;
@@ -555,12 +582,91 @@ function initSlayerPresets() {
   };
   let generation = 0, timer, token, pending = false;
   const visible = () => panel.open && !document.hidden && !byId('combatPage').hidden;
+  const suggestion = byId('slayerSuggestion');
+  let request = 0;
+  async function suggest(preset, state, selected = 0) {
+    const id = ++request;
+    const character = combatView.character;
+    const valid = () => request === id && visible() && combatView.character?.characterId === character?.characterId;
+    const tasks = slayerTaskOptions(character, preset, state, combatView.targets);
+    const task = tasks[selected];
+    suggestion.replaceChildren();
+    suggestion.hidden = !task;
+    if (!task) {
+      if (['game-closed', 'busy'].includes(state)) {
+        suggestion.hidden = false;
+        suggestion.textContent = t(character?.slayerTasks ? '当前存档没有进行中的屠杀任务' : '存档尚未提供屠杀任务数据');
+      }
+      return;
+    }
+    const { target, remaining, live } = task;
+    const header = create('div', undefined, 'inputs');
+    suggestion.append(header);
+    if (tasks.length > 1) tasks.forEach((entry, i) => {
+      const button = create('button', gameName(entry.target) || character.slayerTasks.filter(row => row.remaining > 0)[i].monster);
+      button.disabled = i === selected;
+      button.onclick = () => void suggest(preset, state, i);
+      header.append(button);
+    });
+    if (!target || !(remaining > 0) || !character?.combat?.equipment) {
+      suggestion.append(create('span', t('无法识别屠杀目标，请重新读取存档')));
+      return;
+    }
+    header.append(create('strong', t('{source} · {enemy} · 剩余 {count} 次', {
+      source: t(live ? '实时任务' : '存档估算'), enemy: gameName(target), count: remaining
+    })));
+    const note = create('p', t('正在比较可用配装…'), 'muted');
+    suggestion.append(note);
+    try {
+      const key = combatGearProfileKey(character);
+      const search = await findSlayerGear(character, target, remaining, valid);
+      if (!search || !valid()) return;
+      if (!search.result) {
+        note.textContent = t(search.limited ? '已比较的配装暂未找到可完成方案，未遍历全部组合' : '无可完成屠杀预设');
+        return;
+      }
+      const { actor, area, estimate } = search.result;
+      const gear = create('ul', undefined, 'combat-gear-items');
+      for (const [label, value] of combatGearRows(actor.combat).values()) {
+        const row = create('li', undefined, 'combat-gear-item-values');
+        row.append(create('span', label, 'muted'), create('strong', value));
+        gear.append(row);
+      }
+      const { changes, missing } = recommendedCombatGearChanges(character, actor.combat.equipment);
+      note.textContent = t('预计用时 {time} · {area}', { time: formatXpDuration(estimate.activeHours), area: gameName(area) });
+      const equip = create('button', t(changes.length ? '一键穿戴推荐装备' : '装备已穿戴'), 'primary');
+      const feedback = create('p', '', 'muted');
+      const render = () => {
+        equip.disabled = !changes.length || !!missing.size || queueBusy() || !!combatView.equipping;
+        feedback.textContent = search.actionStatus || t(queueBusy() ? '请先停止队列或战斗再穿戴' : '请在游戏中确认姿态、法术和食物');
+      };
+      equip.onclick = () => {
+        if (queueBusy() || combatView.equipping) return render();
+        stop();
+        void equipRecommendedCombatGear(search, render, async () => {
+          const probe = await queueRequest('slayer-probe', { characterId: character.characterId });
+          if (!valid() || queueBusy() || combatGearProfileKey(combatView.character) !== key) return false;
+          const current = slayerTaskOptions(combatView.character, probe.preset, probe.state, combatView.targets);
+          return current.some(row => row.target === target && row.remaining > 0 && row.remaining <= remaining &&
+            (!live || (row.live && preset.token === probe.preset.token)));
+        });
+      };
+      render();
+      header.append(equip);
+      suggestion.append(gear, feedback);
+    } catch (error) {
+      if (valid()) note.textContent = t('暂时无法估算推荐配装。');
+      console.error(error);
+    }
+  }
   function stop() {
     clearTimeout(timer);
     auto.checked = false;
   }
   function reset() {
     generation++;
+    request++;
+    suggestion.hidden = true;
     stop();
     token = null;
     pending = false;
@@ -575,13 +681,15 @@ function initSlayerPresets() {
     if (pending || !visible()) return;
     const epoch = generation, characterId = combatView.character?.characterId;
     const valid = () => epoch === generation && visible() && characterId === combatView.character?.characterId;
+    request++;
+    suggestion.hidden = true;
     const oldToken = token;
     pending = refresh.disabled = apply.disabled = true;
     status.textContent = t(manual ? '正在切换预设…' : '正在读取屠杀任务…');
     let state = 'failed', preset;
     try {
       if (!characterId) state = 'character-not-found';
-      else if (queueBusy() || combatView.equipping) state = 'busy';
+      else if (combatView.equipping || (manual && queueBusy())) state = 'busy';
       else {
         const result = await queueRequest('slayer-probe', { characterId });
         if (!valid()) return;
@@ -598,8 +706,8 @@ function initSlayerPresets() {
     if (!valid()) return;
     pending = refresh.disabled = false;
     token = state === 'ready' ? preset.token : null;
-    apply.disabled = !token;
-    auto.disabled = !['ready', 'matched', 'switched'].includes(state);
+    apply.disabled = !token || queueBusy();
+    auto.disabled = queueBusy() || !['ready', 'matched', 'switched'].includes(state);
     if (auto.disabled) stop();
     metrics.hidden = !preset || state === 'changed';
     if (!metrics.hidden) {
@@ -613,9 +721,15 @@ function initSlayerPresets() {
         return field;
       }));
     }
-    status.textContent = t(messages[state] ?? '未能确认游戏状态，请刷新任务后重试。');
+    status.textContent = preset && queueBusy() ? t('已读取屠杀任务，队列运行时仅提供推荐') :
+      state === 'missing' && labels[preset?.counter]
+      ? t('请在游戏中将对应装备页命名为「{style}」，再点刷新任务。', { style: t(labels[preset.counter]) })
+      : t(messages[state] ?? '未能确认游戏状态，请刷新任务后重试。');
     clearTimeout(timer);
-    if (auto.checked) timer = setTimeout(() => run(), 15000);
+    if (state !== 'switched') void suggest(preset, state);
+    if (auto.checked || ['busy', 'action-changed', 'character-loading'].includes(state) || queueBusy()) {
+      timer = setTimeout(() => run(), 15000);
+    }
   }
   panel.addEventListener('toggle', reset);
   document.addEventListener('visibilitychange', reset);
@@ -1583,8 +1697,7 @@ async function craftRecommendedCombatGear() {
   }
 }
 
-async function equipRecommendedCombatGear() {
-  const search = combatView.gearSearch;
+async function equipRecommendedCombatGear(search = combatView.gearSearch, render = () => renderCombatGear(), verify) {
   if (!search?.result || webMode || queueBusy() || combatView.equipping) return;
   const { character } = combatView;
   const { missing, changes } = recommendedCombatGearChanges(character, search.result.actor.combat.equipment);
@@ -1592,8 +1705,12 @@ async function equipRecommendedCombatGear() {
   if (!confirm(t('在游戏中穿戴这套推荐装备？攻击姿态、法术和食物需在游戏内选择。'))) return;
   combatView.equipping = true;
   search.actionStatus = t('正在连接游戏并穿戴装备…');
-  renderCombatGear();
+  render();
   try {
+    if (verify && !await verify()) {
+      search.actionStatus = t('屠杀任务或装备已变化，请刷新任务');
+      return;
+    }
     const { state } = await queueRequest('equip-combat', { characterId: character.characterId, equipment: changes });
     const messages = {
       equipped: '已穿戴推荐装备。游戏保存后可重新读取存档。',
@@ -1609,7 +1726,7 @@ async function equipRecommendedCombatGear() {
     search.actionStatus = t('暂时无法穿戴，请检查游戏连接和当前角色。');
   } finally {
     combatView.equipping = false;
-    renderCombatGear();
+    render();
   }
 }
 
@@ -1628,7 +1745,8 @@ function evaluateCombatGear(context, actor) {
   const stage = { character: actor, attributes, killsPerHour: attributes.perHour, target, area, spells, model };
   const supplies = combatSupplies(stage, null, null, false, false);
   if (!supplies) return { attributes, error: '请检查补给的消耗量和库存。' };
-  const estimate = estimateCombat(target, items, { ...options, ...stage, supplies: supplies.entries,
+  const hours = context.remaining ? context.remaining / attributes.perHour : options.hours;
+  const estimate = estimateCombat(target, items, { ...options, hours, ...stage, supplies: supplies.entries,
     unknown: supplies.unknown, nextStage: state => combatAfterSupplies(stage, false, state, false) });
   return { actor, estimate, attributes };
 }
@@ -1666,6 +1784,83 @@ function* combatGearSeeds(character, gear) {
   }
 }
 
+async function searchCombatGear(context, gear, recipes, compare, valid) {
+  const { character } = context;
+  const setupKey = combat => JSON.stringify([combat.equipment.map(({ id, slot, quantity }) => [slot, id, quantity]).sort(),
+    combat.stances, combat.spell, combat.food]);
+  const finalists = [];
+  const safe = entry => entry?.estimate?.kills > 0 && !entry.estimate.unknown && !entry.estimate.manualPause &&
+    !entry.estimate.phases.some(phase => phase.lethalHit) && (!context.remaining || entry.estimate.kills >= context.remaining);
+  const current = evaluateCombatGear(context, character);
+  const fallback = [];
+  if (safe(current)) finalists.push(current);
+  const tried = new Map([[setupKey(character.combat), safe(current) ? current : null]]);
+  let evaluated = 0;
+  const remember = result => {
+    if (!context.remaining || !result?.estimate || result.estimate.unknown || !result.actor) return;
+    fallback.push(result);
+    fallback.sort(compare);
+    fallback.length = Math.min(4, fallback.length);
+  };
+  remember(current);
+  const consider = combat => {
+    const key = setupKey(combat);
+    if (tried.has(key)) return tried.get(key);
+    evaluated++;
+    const stock = combatGearStock(gear.owned, combat.equipment);
+    const result = evaluateCombatGear(context, { ...character, combat, stock });
+    remember(result);
+    if (!safe(result)) {
+      tried.set(key, null);
+      return null;
+    }
+    if (recipes.size) result.preparation = trainingCraftPlan(combat.equipment, character, gear.owned, recipes);
+    tried.set(key, result);
+    finalists.push(result);
+    finalists.sort(compare);
+    finalists.length = Math.min(finalists.length, 4);
+    return result;
+  };
+  const breathe = () => new Promise(resolve => setTimeout(resolve, 0));
+  const deadline = performance.now() + 4500;
+  let limited = false;
+  let nextYield = performance.now();
+  for (const combat of combatGearSeeds(character, gear)) {
+    if (performance.now() >= nextYield) {
+      await breathe();
+      if (!valid()) return;
+      nextYield = performance.now() + 16;
+    }
+    if (evaluated >= 360 || performance.now() >= deadline) {
+      limited = true;
+      break;
+    }
+    consider(combat);
+  }
+  for (const seed of (context.remaining ? fallback : finalists).slice()) {
+    let best = seed;
+    for (const [slot, options] of gear.options) {
+      if (slot === 'Weapon' || slot === 'Ammo') continue;
+      for (const choice of options) {
+        if (performance.now() >= nextYield) {
+          await breathe();
+          if (!valid()) return;
+          nextYield = performance.now() + 16;
+        }
+        if (evaluated >= 700 || performance.now() >= deadline) {
+          limited = true;
+          break;
+        }
+        const equipment = gear.equip(best.actor.combat.equipment, slot, choice);
+        const result = equipment && consider({ ...best.actor.combat, equipment });
+        if (result && compare(result, best) < 0) best = result;
+      }
+      if (evaluated >= 700 || performance.now() >= deadline) break;
+    }
+  }
+  return { result: finalists[0], baseline: current, limited };
+}
+
 async function recommendCombatGear() {
   clearTimeout(combatView.gearTimer?.id);
   combatView.gearTimer = null;
@@ -1685,71 +1880,11 @@ async function recommendCombatGear() {
     const compare = (a, b) => (prioritizeDuration ? b.estimate.activeHours - a.estimate.activeHours : 0) ||
       b.estimate.net - a.estimate.net || b.estimate.kills - a.estimate.kills ||
       b.estimate.activeHours - a.estimate.activeHours;
-    const setupKey = combat => JSON.stringify([combat.equipment.map(({ id, slot, quantity }) => [slot, id, quantity]).sort(),
-      combat.stances, combat.spell, combat.food]);
-    const finalists = [];
-    const safe = entry => entry?.estimate?.kills > 0 && !entry.estimate.unknown && !entry.estimate.manualPause &&
-      !entry.estimate.phases.some(phase => phase.lethalHit);
-    const current = evaluateCombatGear(context, character);
+    const found = await searchCombatGear(context, gear, recipes, compare, () => combatView.gearSearch === search);
+    if (!found || combatView.gearSearch !== search) return;
+    const { baseline: current, limited } = found;
     search.baseline = current;
-    if (safe(current)) finalists.push(current);
-    const tried = new Map([[setupKey(character.combat), safe(current) ? current : null]]);
-    let evaluated = 0;
-    const consider = combat => {
-      const key = setupKey(combat);
-      if (tried.has(key)) return tried.get(key);
-      evaluated++;
-      const stock = combatGearStock(gear.owned, combat.equipment);
-      const result = evaluateCombatGear(context, { ...character, combat, stock });
-      if (!safe(result)) {
-        tried.set(key, null);
-        return null;
-      }
-      if (recipes.size) result.preparation = trainingCraftPlan(combat.equipment, character, gear.owned, recipes);
-      tried.set(key, result);
-      finalists.push(result);
-      finalists.sort(compare);
-      finalists.length = Math.min(finalists.length, 4);
-      return result;
-    };
-    const breathe = () => new Promise(resolve => setTimeout(resolve, 0));
-    const deadline = performance.now() + 4500;
-    let limited = false;
-    let nextYield = performance.now();
-    for (const combat of combatGearSeeds(character, gear)) {
-      if (performance.now() >= nextYield) {
-        await breathe();
-        if (combatView.gearSearch !== search) return;
-        nextYield = performance.now() + 16;
-      }
-      if (evaluated >= 360 || performance.now() >= deadline) {
-        limited = true;
-        break;
-      }
-      consider(combat);
-    }
-    for (const seed of [...finalists]) {
-      let best = seed;
-      for (const [slot, options] of gear.options) {
-        if (slot === 'Weapon' || slot === 'Ammo') continue;
-        for (const choice of options) {
-          if (performance.now() >= nextYield) {
-            await breathe();
-            if (combatView.gearSearch !== search) return;
-            nextYield = performance.now() + 16;
-          }
-          if (evaluated >= 700 || performance.now() >= deadline) {
-            limited = true;
-            break;
-          }
-          const equipment = gear.equip(best.actor.combat.equipment, slot, choice);
-          const result = equipment && consider({ ...best.actor.combat, equipment });
-          if (result && compare(result, best) < 0) best = result;
-        }
-        if (evaluated >= 700 || performance.now() >= deadline) break;
-      }
-    }
-    search.result = finalists[0];
+    search.result = found.result;
     search.message = search.result ? search.result === current ?
       '已比较的配装中，当前配装最符合推荐目标。' : prioritizeDuration ?
         '优先选择能持续更久的配装，再按净收益排序。' : '按所选时长比较，以下配装的预计净收益最高。' :

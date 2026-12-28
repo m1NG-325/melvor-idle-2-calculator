@@ -32,6 +32,24 @@ const targets = new Map([
 ]);
 const steps = [...targets.keys()].map(key => ({ key, minutes: 10 }));
 
+test('a running queue permits Slayer reads for its own character but blocks preset and gear changes', async () => {
+  let finish;
+  const id = 'a'.repeat(32);
+  const runner = createActionRunner({ connected: () => true, connect: async () => {}, async send(op) {
+    if (op === 'slayer-probe') return '{"task":"Golbin","reason":"missing"}';
+    return op === 'start' ? 'started' : 'completed';
+  } }, targets, { wait: () => new Promise(resolve => { finish = resolve; }) });
+  runner.start([steps[0]], 'Player', false, id);
+  await turn();
+  assert.equal((await runner.slayerPreset(id)).preset.task, 'Golbin');
+  await assert.rejects(runner.slayerPreset('b'.repeat(32)), /busy/);
+  await assert.rejects(runner.slayerPreset(id, 'A'.repeat(64)), /busy/);
+  await assert.rejects(runner.equipCombat([], id), /busy/);
+  finish();
+  await turn();
+  assert.equal(runner.status().state, 'completed');
+});
+
 test('Slayer presets require a connected game, serialize with queues and reject malformed swaps', async () => {
   let online = false;
   const calls = [];
@@ -623,4 +641,37 @@ test('verified mastery completion stops only its own lease and skips later timed
   assert.deepEqual(calls.map(entry => entry[0]), ['start','inspect','stop']);
   assert.equal(calls[0][1], calls[2][1]);
   assert.equal(runner.status().state, 'completed');
+  assert.deepEqual(runner.status().history.map(row => row.reason), ['mastery-complete', 'skipped-mastery']);
+});
+
+test('completed mastery skips cross-skill preparation and counted goals but not a manual duplicate', async () => {
+  const id = 'b'.repeat(32);
+  const calls = [];
+  const runner = createActionRunner({ connect: async () => {}, async send(op, data) {
+    calls.push([op, data.skill]);
+    assert(!('masteryTask' in data || 'masterySkill' in data || 'masteryPrep' in data));
+    return 'completed';
+  } }, targets, { masteryComplete: (actor, skill, task) => {
+    if (task === 'Unreadable') throw new Error('save-changed');
+    return actor === id && skill === 'Cooking' && task === 'CookFish';
+  } });
+  const counted = { ...steps[1], minutes: 0, goal: { type: 'recipes', value: 10 } };
+  const task = { masterySkill: 'Cooking', masteryTask: 'CookFish' };
+  runner.start([{ ...counted, ...task, masteryPrep: true }, { ...steps[0], ...task, goal: { type: 'level', value: 70 } },
+    counted, { ...counted, ...task, masteryTask: 'Unreadable' }], 'Player', false, id);
+  await turn();
+  assert.deepEqual(calls, [['start', 'Fishing'], ['start', 'Fishing']]);
+  assert.deepEqual(runner.status().masterySkipped, [1, 2]);
+  assert.equal(runner.status().state, 'completed');
+});
+
+test('an entirely completed repeating mastery plan never launches the game and reports every skipped step', async () => {
+  let connects = 0;
+  const runner = createActionRunner({ connect: async () => { connects++; } }, targets, { masteryComplete: () => true });
+  const plan = Array.from({ length: 38 }, () => ({ ...steps[1], masteryTask: 'Fish', masterySkill: 'Fishing' }));
+  runner.start(plan, 'Player', true, 'a'.repeat(32));
+  await turn();
+  assert.equal(connects, 0);
+  assert.equal(runner.status().state, 'completed');
+  assert.deepEqual(runner.status().masterySkipped, plan.map((_, i) => i + 1));
 });

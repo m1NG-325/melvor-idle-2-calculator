@@ -168,9 +168,9 @@ function masteryCandidates(task, skill) {
   }
 }
 
-function masteryActor(character) {
+function masteryActor(character, useMasteryStock = true) {
   const xpBonuses = typeof xpView !== 'undefined' && xpView?.character ? experienceBonuses() : character.xpBonuses;
-  return { ...character, keep: [], xpBonuses, stock: { ...character.stock }, currencies: { ...character.currencies } };
+  return { ...character, useMasteryStock, keep: [], xpBonuses, stock: { ...character.stock }, currencies: { ...character.currencies } };
 }
 
 function masterySplitMinutes(key, seconds, margin = MASTERY_MARGIN) {
@@ -367,7 +367,8 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
     const costsFor = count => model.inputs.map(input => ({ ...input, required: Math.ceil(model.inputRequired(input.qty, count) - 1e-9) }));
     const costs = costsFor(attempts);
     // Skip quickly when an input is short in the bank and nothing can make it.
-    const unobtainable = costs.filter(cost => !cost.currency && (character.stock?.[cost.id] ?? 0) < cost.required &&
+    const useStock = character.useMasteryStock !== false;
+    const unobtainable = costs.filter(cost => !cost.currency && (!useStock || (character.stock?.[cost.id] ?? 0) < cost.required) &&
       !productionView.index.producers.get(cost.id)?.length);
     if (unobtainable.length) {
       // Show how many the task needs and how many are banked, since the bank often holds plenty but not enough.
@@ -381,7 +382,7 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
     const money = costs.filter(cost => cost.currency && (character.currencies?.[cost.id] ?? 0) < cost.required);
     const supply = list => {
       const shopping = new Map(list.filter(cost => !cost.currency).map(cost => [cost.id, cost.required]));
-      const materials = shopping.size ? planProduction(catalog, character, productionView.index, null, 0, true, productionCycle,
+      const materials = shopping.size ? planProduction(catalog, character, productionView.index, null, 0, useStock, productionCycle,
         { shopping, allowPurchases: false }) : { steps: [], missing: [], bankUsed: new Map() };
       return { shopping, materials };
     };
@@ -404,10 +405,10 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
       if (!shortage || seconds < shortage.seconds) shortage = { ...option, seconds, missing };
       continue;
     }
-    if (masteryKinds[task.kind] === 'timed' && task.id) {
-      finalSteps = finalSteps.map(step => ({ ...step, masteryTask: task.id }));
-    }
-    const steps = [...(materials.steps.length ? productionQueueSteps(materials) : []), ...finalSteps];
+    const prep = materials.steps.length ? productionQueueSteps(materials) : [];
+    const steps = [...prep, ...finalSteps].map((step, index) => task.id ? {
+      ...step, masteryTask: task.id, masterySkill: skill, ...(index < prep.length && { masteryPrep: true })
+    } : step);
     if (!steps.length || !steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill))) continue;
     const candidate = { ...option, seconds, steps, materials, shopping };
     if (!best || compareMasteryOptions(candidate, best) < 0) best = candidate;
@@ -423,6 +424,7 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
 
 // Remove what a ready plan takes from the bank, so the next task in a batch plans from what's left.
 function spendMasteryPlan(character, plan) {
+  if (character.useMasteryStock === false) return;
   const take = (id, quantity) => { character.stock[id] = Math.max(0, (character.stock[id] ?? 0) - quantity); };
   for (const [id, quantity] of plan.materials?.bankUsed ?? []) take(id, quantity);
   for (const [id, quantity] of plan.shopping ?? []) take(id, quantity);
@@ -432,9 +434,10 @@ function masteryRows(skill) {
   const key = skill + '|' + uiLanguage;
   const cached = masteryView.cache.get(key);
   // Bank, level and bonus edits change the profile in place, so compare those too.
-  const inputs = JSON.stringify([profile.stock, profile.levels, profile.bonuses, profile.keep]);
+  const useStock = byId('masteryUseStock').checked;
+  const inputs = JSON.stringify([useStock, profile.stock, profile.currencies, profile.levels, profile.bonuses, profile.keep]);
   if (cached?.profile === profile && cached.inputs === inputs) return cached.rows;
-  const character = masteryActor(profile);
+  const character = masteryActor(profile, useStock);
   const models = new Map();
   const progress = profile.masteryTasks?.[skill] ?? {};
   const rows = (catalog.mastery[skill]?.tasks ?? []).map(task => {
@@ -449,7 +452,7 @@ function initMastery() {
   const saved = preferences.fields?.masterySkill;
   if (typeof saved === 'string') byId('masterySkill').dataset.saved = saved;
   renderMasteryDifficulties();
-  for (const id of ['masterySkill', 'masteryDifficulty', 'masterySort', 'masteryShowManual']) byId(id).addEventListener('input', () => {
+  for (const id of ['masterySkill', 'masteryDifficulty', 'masterySort', 'masteryShowManual', 'masteryUseStock']) byId(id).addEventListener('input', () => {
     if (id === 'masterySkill') masteryView.selected.clear();
     byId('masteryQueueNote').hidden = true;
     renderMastery();
@@ -506,7 +509,7 @@ function masteryVisibleRows() {
 
 // Plan a batch of tasks in order from one shrinking bank, so later tasks don't count on materials earlier ones use.
 function planMasteryBatch(skill, chosen) {
-  const character = masteryActor(profile);
+  const character = masteryActor(profile, byId('masteryUseStock').checked);
   const progress = profile.masteryTasks?.[skill] ?? {};
   const models = new Map();
   const steps = [];
@@ -541,7 +544,7 @@ function planMasteryBatch(skill, chosen) {
     steps.push(...plan.steps);
     seconds += plan.seconds;
     preparation += plan.materials?.steps.reduce((sum, step) => sum + (step.seconds ?? 0), 0) ?? 0;
-    covered.push(row);
+    covered.push({ ...row, plan });
     spendMasteryPlan(character, plan);
     if (task.kind === 'AgilityTechniqueLevel') {
       const xp = secondaryThreshold(task.target.level, 600, 3.25, 3.25, 6);
@@ -654,17 +657,17 @@ function selectMasteryForRank() {
   renderMastery();
 }
 
-function addSelectedMasteryTasks(replace) {
+function addSelectedMasteryTasks(replace, selection) {
   if (queueBusy()) return;
   const skill = byId('masterySkill').value;
   const notice = byId('masteryQueueNote');
   const visible = masteryVisibleRows();
   const visibleIds = new Set(visible.map(row => row.task.id));
-  const chosen = [...visible, ...masteryRows(skill).filter(row => !visibleIds.has(row.task.id))]
+  const chosen = selection ?? [...visible, ...masteryRows(skill).filter(row => !visibleIds.has(row.task.id))]
     .filter(row => masteryView.selected.has(row.task.id));
   const batch = planMasteryBatch(skill, chosen);
   const { steps, skipped, covered, points, seconds, preparation } = batch;
-  if (!steps.length) {
+  if (!steps.length && !selection) {
     notice.textContent = t('所选任务都无法加入队列。');
     notice.hidden = false;
     return;
@@ -708,7 +711,26 @@ function addSelectedMasteryTasks(replace) {
   byId('masteryPreviewPlan').open = true;
   const characterId = profile?.characterId;
   const confirm = byId('masteryPreviewConfirm');
-  confirm.disabled = invalid || after > maxQueueSteps;
+  confirm.disabled = !steps.length || invalid || after > maxQueueSteps;
+  if (!steps.length) effect.textContent = t('所选任务都无法加入队列。');
+  const stock = byId('masteryPreviewStock');
+  stock.checked = byId('masteryUseStock').checked;
+  stock.onchange = () => {
+    if (queueBusy() || profile?.characterId !== characterId || byId('masterySkill').value !== skill ||
+        actionQueue.steps !== originalQueue || queuePlanKey(originalQueue) !== originalKey) {
+      dialog.close();
+      notice.textContent = t('队列或角色已变化，请刷新后重试。');
+      notice.hidden = false;
+      return;
+    }
+    byId('masteryUseStock').checked = stock.checked;
+    queuePreferences();
+    addSelectedMasteryTasks(replace, chosen);
+  };
+  dialog.onclose = () => {
+    stock.onchange = null;
+    renderMastery();
+  };
   confirm.textContent = t(replace ? '确认替换' : '确认入队');
   byId('masteryPreviewCancel').onclick = () => dialog.close();
   confirm.onclick = () => {
@@ -722,7 +744,7 @@ function addSelectedMasteryTasks(replace) {
     masteryView.selected.clear();
     notice.hidden = true;
   };
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
   dialog.querySelector('.mastery-preview-body').scrollTop = 0;
 }
 

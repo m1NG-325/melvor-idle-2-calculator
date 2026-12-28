@@ -416,7 +416,15 @@ function createGameBridge(game, { report = () => {}, runtimes = queueRuntimes } 
     return handshake(session, signal);
   }
 
-  async function send(operation, params, signal, timeout = 12000) {
+  // The game has one request/response pair. Keep read-only Slayer probes
+  // from overwriting a queue inspection or its acknowledgement.
+  let pendingSend = Promise.resolve();
+  function send(...args) {
+    const result = pendingSend.then(() => exchange(...args));
+    pendingSend = result.catch(() => {});
+    return result;
+  }
+  async function exchange(operation, params, signal, timeout = 12000) {
     if (!session || session.child.exitCode !== null || session.child.signalCode !== null) throw new Error('game-closed');
     const { directory, child } = session;
     const id = randomUUID();
