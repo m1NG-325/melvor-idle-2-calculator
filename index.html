@@ -334,13 +334,14 @@
       </section>
     <details id="slayerPanel" class="panel" hidden>
       <summary>屠杀预设</summary>
-      <p class="muted">请用工具启动游戏，并在装备页名称中注明近战、远程或魔法。仅切换整页预设。</p>
+      <p class="muted">按当前装备和仓库估算。切换整页预设时，装备页名称需包含近战、远程或魔法。</p>
       <div class="metrics" id="slayerMetrics" hidden></div>
       <div class="inputs">
         <button id="slayerRefresh" type="button">刷新任务</button>
         <button id="slayerApply" type="button" class="primary" disabled>切换预设</button>
         <label class="check"><input id="slayerAuto" type="checkbox" disabled autocomplete="off">自动切换（每 15 秒）</label>
       </div>
+      <div id="slayerSuggestion" hidden></div>
       <p id="slayerStatus" class="status muted" role="status"></p>
     </details>
     <section class="panel combat-overview" id="combatResult" hidden>
@@ -572,7 +573,7 @@
     </div>
     <section class="panel" aria-labelledby="shopCategoriesTitle">
       <h2 id="shopCategoriesTitle">商店类别</h2>
-      <div class="inputs">
+      <div class="inputs shop-category-controls">
         <label>统计范围<select id="shopScope"><option value="visible">当前显示</option><option value="ready">已解锁且等级达标</option><option value="all">全部已知（含隐藏）</option><option value="reference">未上架数据（参考）</option></select></label>
         <label>购买状态<select id="shopPurchaseFilter"><option value="pending">仅未购买</option><option value="both">显示已购买和未购买</option><option value="purchased">仅已购买</option></select></label>
         <div class="category-actions">
@@ -737,6 +738,7 @@
           <option value="progress">最接近完成</option>
         </select></label>
         <label class="check"><input id="masteryShowManual" type="checkbox">显示需手动完成的任务</label>
+        <label class="check"><input id="masteryUseStock" type="checkbox" checked>使用现有库存</label>
       </div>
       <p class="status muted" role="status" id="masteryStatus">读取角色存档后可规划精通任务。</p>
       <div class="mastery-rank-panel" id="masteryOverview" hidden>
@@ -757,6 +759,7 @@
         </header>
         <div class="mastery-preview-body">
           <p id="masteryPreviewQueue" class="mastery-preview-effect"></p>
+          <label class="check"><input id="masteryPreviewStock" type="checkbox" checked>使用现有库存</label>
           <p id="masteryPreviewSummary" class="muted"></p>
           <ul id="masteryPreviewTasks"></ul>
           <details id="masteryPreviewPrevious" hidden>
@@ -794,7 +797,7 @@
         <summary></summary>
         <ul></ul>
       </details>
-      <p class="status muted mastery-plan-note">每项任务按当前存档和仓库单独规划。缺少的材料会按连锁产线补齐，并多备约 5%。按数量估算的步骤多留 3% 余量。</p>
+      <p class="status muted mastery-plan-note">勾选后优先消耗库存，只补缺口。取消勾选则从头备料。批量入队时共享库存，备料多留约 5%。按数量估算的步骤多留 3% 余量。</p>
     </section>
   </div>
   <div id="questsPage" hidden>
@@ -857,9 +860,8 @@
         <label id="queueMinutesField"><span id="queueMinutesLabel">挂机时长（分钟）</span>
           <input id="queueMinutes" type="number" min="1" max="1440" step="1" value="10" required></label>
         <button type="submit" id="queueAppend" class="primary">添加步骤</button>
-        <button type="button" id="queueClear" hidden>移除全部步骤</button>
+        <label class="check"><input type="checkbox" id="queueQuestActions">显示任务限定行动</label>
       </form>
-      <label class="check"><input type="checkbox" id="queueQuestActions">显示任务限定行动</label>
       <p id="queueSelectionAccess" class="muted queue-access" role="status" hidden></p>
       </div>
       <p id="queueEmpty" class="muted">按执行顺序添加挂机行动。</p>
@@ -869,6 +871,7 @@
         <button type="button" id="queueRemoveSelected">删除所选</button>
         <button type="button" id="queueUndo">撤销上次修改</button>
         <span class="muted" id="queuePicked" role="status"></span>
+        <button type="button" id="queueClear" hidden>移除全部步骤</button>
       </div>
       <div id="queueStepsWrap" class="table-wrap" hidden>
         <table class="production-table" role="table" aria-label="队列步骤">
@@ -926,6 +929,7 @@
         <p id="queueRoundTimingText" class="muted"></p>
         <progress id="queueRoundProgress" max="1" aria-describedby="queueRoundTimingText"></progress>
       </div>
+      <p id="queueMasterySkipped" class="status muted" role="status" hidden></p>
       <details id="queueRunHistory" class="production-time-details" hidden>
         <summary>最近执行记录</summary>
         <ol id="queueRunHistoryRows"></ol>

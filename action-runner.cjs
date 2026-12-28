@@ -19,7 +19,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   let resuming;
   let runStartedAt;
   let history = [];
+  let masterySkipped = [];
   function record({ step, round, stepKey }, reason) {
+    if (reason === 'skipped-mastery') masterySkipped.push(step);
     history = [...history.slice(-11), { step, round, stepKey, reason }];
   }
   let status = { state: 'idle', skills: directQueueSkills };
@@ -92,7 +94,11 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         });
       }
       return { key: definition.key ?? step.key, skill, target, ...(path && { path }), minutes: step.minutes,
-        ...(!goal && typeof step.masteryTask === 'string' && /^[\w-]{1,120}$/.test(step.masteryTask) && { masteryTask: step.masteryTask }),
+        ...(typeof step.masteryTask === 'string' && /^[\w-]{1,120}$/.test(step.masteryTask) && {
+          masteryTask: step.masteryTask,
+          ...(typeof step.masterySkill === 'string' && /^[\w-]{1,64}$/.test(step.masterySkill) && { masterySkill: step.masterySkill }),
+          ...(step.masteryPrep === true && { masteryPrep: true })
+        }),
         ...(goal && { goal }), ...(loadout?.length && { loadout }), ...(skipWhenStock && { skipWhenStock }) };
     });
   }
@@ -108,6 +114,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         checkpoint = { ...saved, steps, step };
         setStatus('resume-available', { step: saved.index + 1, totalSteps: steps.length, round: saved.round,
           stepKey: step.key, resumeId: saved.id });
+        if (Array.isArray(saved.masterySkipped)) masterySkipped = saved.masterySkipped.filter(Number.isSafeInteger).slice(-200);
         if (Array.isArray(saved.history)) history = saved.history.slice(-12);
       }
     }
@@ -116,8 +123,15 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   async function run(steps, character, characterId, saveHash, repeat, signal, resume, restartGame) {
     const totalSteps = steps.length;
     let round = (resume?.round ?? 1) - 1;
+    function verifiedComplete(step) {
+      if (!step.masteryTask || !characterId || !masteryComplete) return false;
+      try { return masteryComplete(characterId, step.masterySkill ?? step.skill, step.masteryTask) === true; }
+      catch { return false; } // Never skip on a partial write or an unreadable save.
+    }
+    // Avoid launching the game at all when the remaining queue is already complete.
+    const allDone = steps.slice(resume?.index ?? 0).every(verifiedComplete);
     setStatus('connecting', { totalSteps });
-    if (restartGame) {
+    if (!allDone && restartGame) {
       setStatus('restarting', { totalSteps });
       try {
         await bridge.restart(signal);
@@ -125,8 +139,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         if (signal.aborted || connectionErrors.includes(error?.message)) throw error;
         throw new Error('restart-failed', { cause: error });
       }
-    } else await bridge.connect(signal);
-    if (resume && resolveCharacter) {
+    } else if (!allDone) await bridge.connect(signal);
+    if (!allDone && resume && resolveCharacter) {
       // Closing the game may have just written a new save. Do not reuse a pre-exit hash.
       const fresh = resolveCharacter(characterId);
       if (!fresh) throw new Error('character-not-found');
@@ -136,7 +150,8 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     let ranStep;
     do {
       round++;
-      ranStep = resume?.ranStep ?? false;
+      if (!resume) masterySkipped = [];
+      ranStep = !allDone && (resume?.ranStep ?? false);
       for (let index = resume?.index ?? 0; index < steps.length; index++) {
         const step = resume?.step ?? steps[index];
         const resumedStepElapsed = Math.max(0, Number(resume?.stepElapsed) || 0);
@@ -172,7 +187,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           }
         }
         function saveProgress() {
-          const value = { id: checkpointId, steps, character, characterId, repeat, index, round, step, ranStep, history, ...timing() };
+          const value = { id: checkpointId, steps, character, characterId, repeat, index, round, step, ranStep, history, masterySkipped, ...timing() };
           if (latestProgress?.current !== undefined && ['item', 'spent', 'recipes'].includes(step.goal?.type)) {
             const remaining = Math.max(1, (latestProgress.target ?? step.goal.value) - latestProgress.current);
             value.step = { ...step, goal: { ...step.goal, value: remaining } };
@@ -194,11 +209,10 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
           function taskFinished() {
             if (!step.masteryTask || !characterId || !masteryComplete || now() < nextMasteryCheck) return false;
             nextMasteryCheck = now() + 15000;
-            try { return masteryComplete(characterId, step.skill, step.masteryTask) === true; }
-            catch { return false; } // Partial writes and unavailable saves retain the time limit.
+            return verifiedComplete(step);
           }
-          if (taskFinished()) {
-            record(runStep, 'goal-met');
+          if (allDone || taskFinished()) {
+            record(runStep, 'skipped-mastery');
             continue;
           }
           saveProgress();
@@ -210,7 +224,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               return;
             }
             mayOwnAction = true;
-            const { key, masteryTask, ...command } = step;
+            const { key, masteryTask, masterySkill, masteryPrep, ...command } = step;
             const result = await sendWithRetry('start', { ...command, character, characterId, lease,
               ...(saveHash && { saveHash }) });
             if (result === 'started') {
@@ -257,7 +271,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
                   interrupted(stopped === 'action-changed' ? stopped : 'bridge-unavailable');
                   return;
                 }
-                record(runStep, 'goal-met');
+                record(runStep, 'mastery-complete');
                 break;
               }
               const current = progress[3] == null ? undefined : Number(progress[3]);
@@ -337,6 +351,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
   function launch(steps, character, repeat, characterId, saveHash, resume, restartGame = false) {
     if (!resume) {
       history = [];
+      masterySkipped = [];
       storeCheckpoint({ id: randomUUID(), steps, character, characterId, repeat,
         index: 0, round: 1, step: steps[0], ranStep: false, ...(!resolveCharacter && { saveHash }) });
     }
@@ -344,7 +359,10 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
     activeCharacterId = characterId;
     resuming = Boolean(resume);
     controller = new AbortController();
-    activePlan = steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask }) => ({ key, minutes, goal, loadout, skipWhenStock, ...(masteryTask && { masteryTask }) }));
+    activePlan = steps.map(({ key, minutes, goal, loadout, skipWhenStock, masteryTask, masterySkill, masteryPrep }) => ({
+      key, minutes, goal, loadout, skipWhenStock,
+      ...(masteryTask && { masteryTask }), ...(masterySkill && { masterySkill }), ...(masteryPrep && { masteryPrep })
+    }));
     const { signal } = controller;
     queueTask = run(steps, character, characterId, saveHash, repeat === true, signal, resume, restartGame).catch(error => {
       if (status.state !== 'cancel-unconfirmed') {
@@ -358,7 +376,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
 
   return {
     status: (includePlan = false) => restartTask ? { state: 'restarting', skills: directQueueSkills } : {
-      ...status, ...(history.length && { history }),
+      ...status, ...(masterySkipped.length && { masterySkipped: [...masterySkipped] }), ...(history.length && { history }),
       ...(!controller && checkpoint && { resumeId: checkpoint.id, resumeCharacterId: checkpoint.characterId,
         ...(includePlan && { resumeStep: { key: checkpoint.step.key, minutes: checkpoint.step.minutes,
           goal: checkpoint.step.goal, number: checkpoint.index + 1, total: checkpoint.steps.length } }) }),
@@ -389,7 +407,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
       return launch(normalizeSteps(steps, character), character, repeat, characterId, saveHash);
     },
     async slayerPreset(characterId, token = undefined) {
-      if (controller || restartTask || equipmentPending) throw new Error('busy');
+      // A read-only probe may share a running character, never a swap.
+      if (restartTask || equipmentPending || (controller &&
+          (token !== undefined || status.state !== 'running' || characterId !== activeCharacterId))) throw new Error('busy');
       if (token !== undefined && (typeof token !== 'string' || !/^[A-F0-9]{64}$/.test(token))) throw new Error('invalid-queue');
       if (!bridge.connected()) return { state: 'game-closed' };
       equipmentPending = true;

@@ -48,7 +48,7 @@ window.addEventListener('error', reportBrowserError);
 window.addEventListener('unhandledrejection', reportBrowserError);
 
 function lookupItemLink(id, name) {
-  const link = create('a', name, 'item-lookup-result-link');
+  const link = create('a', name, 'inline-item-link');
   link.href = itemLookupHash(id);
   return link;
 }

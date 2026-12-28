@@ -4,7 +4,7 @@ const preferenceFields = [
   'productionTarget', 'productionFocus', 'productionMode', 'productionHours', 'productionQuantity', 'productionReserve',
   'productionStock', 'productionSellByproducts', 'productionComparisonItems', 'productionBankItems',
   'statisticsSearch', 'itemLookupSort', 'bankLayoutLibrary',
-  'masterySkill', 'masteryDifficulty', 'masterySort', 'masteryShowManual',
+  'masterySkill', 'masteryDifficulty', 'masterySort', 'masteryShowManual', 'masteryUseStock',
   'xpIgnoreStock',
   'queueDraft', 'queueLibrary', 'queueName', 'queueRepeat', 'queueSkill', 'queueCategory', 'queueQuestActions',
   'combatTrainingSkill',

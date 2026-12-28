@@ -33,6 +33,13 @@ function sharedQueuePlan(plan, includeLoadout = true) {
       });
       if (new Set(clean.loadout.map(row => row.slot)).size !== clean.loadout.length) throw new Error('invalid-share');
     }
+    if (step.masteryTask != null) {
+      if (typeof step.masteryTask !== 'string' || !/^[\w-]{1,120}$/.test(step.masteryTask) ||
+          (step.masterySkill != null && (typeof step.masterySkill !== 'string' || !/^[\w-]{1,64}$/.test(step.masterySkill)))) throw new Error('invalid-share');
+      clean.masteryTask = step.masteryTask;
+      if (step.masterySkill) clean.masterySkill = step.masterySkill;
+      if (step.masteryPrep === true) clean.masteryPrep = true;
+    }
     if (step.skipWhenStock != null) {
       clean.skipWhenStock = entries(step.skipWhenStock, 20, row => {
         if (!id(row?.item) || !amount(row.value)) throw new Error('invalid-share');

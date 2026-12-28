@@ -690,6 +690,9 @@ td .xp-progress { min-width: 10rem; }
 }
 .item-lookup-results ul, .item-lookup-groups ul { list-style: none; padding: 0; margin: 0; }
 .item-lookup-results li + li { margin-top: 3px; }
+.inline-item-link { color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.inline-item-link:is(:hover, :focus-visible) { color: var(--aqua); text-decoration: underline; }
+.resource-name > span { min-width: 0; flex: 1; }
 .item-lookup-result-link {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 8px;
   width: 100%; padding: 6px 9px; min-height: 32px; text-align: left;
@@ -981,6 +984,14 @@ td .xp-progress { min-width: 10rem; }
   display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .75rem;
 }
 .combat-gear-controls { margin-inline-start: auto; }
+.shop-category-controls { align-items: center; }
+:is(.combat-gear-controls, .shop-category-controls) > label {
+  display: inline-flex; align-items: center; gap: .5rem; white-space: nowrap; min-width: 0; max-width: 100%;
+}
+:is(.combat-gear-controls, .shop-category-controls) :is(select, .choice-control) { min-width: 0; }
+#slayerSuggestion { margin-block: .8rem; border-top: 1px solid var(--line); padding-top: .8rem; }
+#slayerSuggestion .inputs { align-items: center; margin-bottom: .6rem; }
+#slayerSuggestion .combat-gear-items { margin-block: .55rem; }
 .combat-gear-metrics, .combat-gear-items {
   display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none;
 }
@@ -1135,7 +1146,15 @@ td .xp-progress { min-width: 10rem; }
 .insight-table tbody tr:hover { background: var(--aqua-tint); }
 #dropRanking, #queueReport, #queuePlanning, #queueBatch, #upgradeAnalysis .inputs { margin-top: .8rem; }
 #queueFree { width: 6rem; }
-#queueBatch { gap: .55rem; align-items: center; }
+#queueAdd { gap: .6rem .75rem; }
+#queueAdd > .check { min-height: 38px; display: flex; align-items: center; }
+#queueBatch { gap: .55rem; align-items: center; padding-top: .8rem; border-top: 1px solid var(--line); }
+#queueClear { margin-inline-start: auto; }
+@media (max-width: 600px) {
+  #queueAdd > label:not(.check) { flex: 1 1 42%; min-width: 0; }
+  #queueAdd > label :is(input:not([type=checkbox]), select) { width: 100%; }
+  #queueBatch > button { flex: 1 1 auto; }
+}
 #queueSteps .queue-pick { vertical-align: middle; margin: 0 .55rem 0 0; }
 #queueSteps tr:has(.queue-pick:checked) { background: var(--aqua-tint); }
 #upgradeAnalysis, #upgradeAnalysis label, .drop-chance-estimate { min-width: 0; }
@@ -1295,6 +1314,17 @@ body:has(#dropChancePage:not([hidden])) {
   overflow: hidden;
 }
 #masteryQueuePreview[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+#masteryQueuePreview .check { justify-content: flex-start; gap: .5rem; width: fit-content; white-space: nowrap; }
+#masteryQueuePreview .check input { width: 1rem; height: 1rem; flex: none; margin: 0; padding: 0; }
+.queue-mastery-badge {
+  display: inline-block; margin-inline-end: .45rem; padding: .12rem .42rem; border-radius: .4rem;
+  background: var(--aqua-tint); color: var(--accent-text); font-size: .82em; white-space: nowrap;
+}
+.queue-mastery-badge { border: 1px solid var(--accent-line); font-weight: 650; }
+.queue-mastery-badge.is-prep {
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: var(--warning); border: 1px dashed currentColor; font-weight: 500;
+}
 .mastery-preview-heading h2 { margin: 0; }
 .mastery-preview-body {
   min-height: 0;
